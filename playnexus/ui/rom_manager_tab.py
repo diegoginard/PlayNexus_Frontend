@@ -1431,11 +1431,12 @@ class RomManagerWidget(QWidget):
         root.setSpacing(10)
 
         # -------------------------------------------------------------
-        # 1. TARJETA DE CONFIGURACIÓN: SELECCIÓN, ACCIONES Y REQUERIMIENTOS
+        # 1. TARJETA DE CONFIGURACIÓN: SELECCIÓN Y ACCIONES
         # -------------------------------------------------------------
         top_card = QFrame()
         top_card.setStyleSheet(
             "QFrame#rmTopCard { background-color: #1b1e2a; border: 1px solid #2b3144; border-radius: 8px; }"
+            "QFrame#rmTopCard QLabel { background: transparent; }"
         )
         top_card.setObjectName("rmTopCard")
         top_vbox = QVBoxLayout(top_card)
@@ -1447,6 +1448,7 @@ class RomManagerWidget(QWidget):
         select_row.setSpacing(10)
 
         lbl_l = QLabel(tr("rom_mgr.rom_list_label", "<b>ROM List:</b>"))
+        lbl_l.setStyleSheet("background: transparent;")
         self.list_combo = QComboBox()
         self.list_combo.setMinimumWidth(150)
         self.list_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -1454,6 +1456,7 @@ class RomManagerWidget(QWidget):
         self.list_combo.currentIndexChanged.connect(self._on_list_combo_changed)
 
         lbl_lay = QLabel(tr("rom_mgr.layout_audit_label", "<b>Layout to audit:</b>"))
+        lbl_lay.setStyleSheet("background: transparent;")
         self.layout_combo = QComboBox()
         self.layout_combo.setMinimumWidth(160)
         self.layout_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -1468,24 +1471,17 @@ class RomManagerWidget(QWidget):
         self.btn_apply_layout.clicked.connect(self._apply_layout_to_list)
         self.btn_apply_layout.setVisible(False)
 
-        self.btn_edit_folders = QPushButton(tr("rom_mgr.btn_folders", "📁 Folders…"))
-        self.btn_edit_folders.setMinimumHeight(32)
-        self.btn_edit_folders.setToolTip(
-            tr("rom_mgr.tip_folders", "Open folder and media settings for this list")
-        )
-        self.btn_edit_folders.clicked.connect(self._request_edit_current_list)
-
         select_row.addWidget(lbl_l)
         select_row.addWidget(self.list_combo, 1)
         select_row.addSpacing(4)
         select_row.addWidget(lbl_lay)
         select_row.addWidget(self.layout_combo, 1)
         select_row.addWidget(self.btn_apply_layout)
-        select_row.addWidget(self.btn_edit_folders)
         top_vbox.addLayout(select_row)
 
         # Fila 2: Botones de acción con distribución adaptable (flujo automático sin aplastarse)
         actions_bar = QWidget()
+        actions_bar.setStyleSheet("background: transparent;")
         actions_flow = _FlowLayout(actions_bar, margin=0, h_spacing=8, v_spacing=6)
 
         self.btn_scan = QPushButton(tr("rom_mgr.btn_scan_media", "🔍  Scan Media"))
@@ -1541,18 +1537,6 @@ class RomManagerWidget(QWidget):
         ):
             actions_flow.addWidget(btn)
         top_vbox.addWidget(actions_bar)
-
-        # Fila 3: Chips de requerimientos con salto automático de línea
-        req_wrap = QHBoxLayout()
-        req_wrap.setSpacing(8)
-        req_lbl = QLabel(tr("rom_mgr.requirements_label", "Requirements:"))
-        req_lbl.setStyleSheet("color: #9ba7bc; font-size: 8.5pt; font-weight: bold;")
-        req_wrap.addWidget(req_lbl, 0, Qt.AlignTop)
-
-        self.req_chips_container = QWidget()
-        self.req_chips_layout = _FlowLayout(self.req_chips_container, margin=0, h_spacing=6, v_spacing=6)
-        req_wrap.addWidget(self.req_chips_container, 1)
-        top_vbox.addLayout(req_wrap)
 
         # Barra de progreso (solo visible durante escaneos largos)
         self.progress_bar = QProgressBar()
@@ -1892,77 +1876,7 @@ class RomManagerWidget(QWidget):
             self.edit_list_requested.emit(int(row["id"]))
 
     def _refresh_requirements_bar(self):
-        """Muestra chips de requerimientos explícitos leídos de MEDIA_REQUIREMENTS."""
-        while self.req_chips_layout.count():
-            item = self.req_chips_layout.takeAt(0)
-            w = item.widget()
-            if w:
-                w.setParent(None)
-                w.deleteLater()
-
-        layout_name = self.layout_combo.currentText().strip()
-        row = self._current_list_row()
-        raw_spec = get_layout_media_spec(layout_name) if layout_name else []
-        specs = build_requirement_specs(raw_spec, row)
-
-        if not specs:
-            lbl = QLabel(
-                tr(
-                    "rom_mgr.no_media_req_declared",
-                    "This layout does not declare MEDIA_REQUIREMENTS in its theme_layout.py.",
-                )
-            )
-            lbl.setStyleSheet("color: #f59e0b; font-size: 8.5pt;")
-            self.req_chips_layout.addWidget(lbl)
-            self.req_chips_layout.addStretch()
-            return
-
-        for s in specs:
-            req_tag = "★" if s.required else tr("rom_mgr.opt_short", "Opt.")
-            cov_txt = ""
-            if self._summary and self._summary.layout_name == layout_name and s.key in self._summary.slot_totals:
-                tot = self._summary.slot_totals[s.key]
-                cov_txt = f" ({tot['present']}/{tot['total']})"
-
-            if s.folder_exists:
-                btn = QPushButton(f"{req_tag} {s.label}{cov_txt}")
-                btn.setStyleSheet(
-                    "QPushButton { background-color: #1f293b; border: 1px solid #334563; border-radius: 11px; "
-                    "padding: 3px 10px; font-size: 8.5pt; color: #cbd5e1; }"
-                    "QPushButton:hover { background-color: #29364f; }"
-                )
-                btn.setToolTip(
-                    tr(
-                        "rom_mgr.tip_chip_folder_ok",
-                        "Configured folder:\n{path}\nLayout extensions: {exts}\n(Click to change folder)",
-                        path=s.folder_path,
-                        exts=", ".join(s.extensions),
-                    )
-                )
-            else:
-                btn = QPushButton(
-                    tr("rom_mgr.chip_no_folder", "📁 {req_tag} {label}: No folder", req_tag=req_tag, label=s.label)
-                )
-                border = "#7f1d1d" if s.required else "#4a3d20"
-                bg = "#2d1a1f" if s.required else "#2a2417"
-                fg = "#fca5a5" if s.required else "#fcd34d"
-                btn.setStyleSheet(
-                    f"QPushButton {{ background-color: {bg}; border: 1px solid {border}; border-radius: 11px; "
-                    f"padding: 3px 10px; font-size: 8.5pt; color: {fg}; }}"
-                    f"QPushButton:hover {{ border-color: #7c69ef; }}"
-                )
-                btn.setToolTip(
-                    tr(
-                        "rom_mgr.tip_chip_no_folder",
-                        "No valid folder configured for '{label}'.\nClick to select folder now.",
-                        label=s.label,
-                    )
-                )
-
-            btn.clicked.connect(lambda checked=False, k=s.key: self._handle_assign_folder(k))
-            self.req_chips_layout.addWidget(btn)
-
-        self.req_chips_layout.addStretch()
+        return
 
     def _reset_audit_view(self, message: str):
         self.previewer.stop_and_release()
