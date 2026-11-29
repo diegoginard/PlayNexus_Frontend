@@ -16,13 +16,11 @@ todos los nuevos layouts creados a través de Layout Studio, garantizando:
 """
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 from typing import Any
 
 from playnexus.i18n import tr
-from playnexus.ui.layout_studio.models import LayoutElement, LayoutProject, CANONICAL_W, CANONICAL_H
 
 
 def get_default_media_requirements(layout_type: str = "console", is_cd: bool = False) -> list[dict[str, Any]]:

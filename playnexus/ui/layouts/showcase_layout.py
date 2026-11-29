@@ -1,8 +1,8 @@
 from pathlib import Path
-from PySide6.QtCore import Qt, QSize, QPoint, QRect
-from PySide6.QtGui import QFont, QColor, QLinearGradient, QBrush, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import Qt, QSize
+from PySide6.QtGui import QFont, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem,
+    QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem,
     QLabel, QPushButton, QFrame
 )
 from playnexus.i18n import tr

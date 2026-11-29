@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QPushButton, QGroupBox, QDoubleSpinBox, QSpinBox, QLineEdit, QComboBox,
-    QSlider, QCheckBox, QScrollArea, QFrame, QMenu, QColorDialog
+    QSlider, QCheckBox, QScrollArea, QFrame, QMenu
 )
 
 from playnexus.i18n import tr

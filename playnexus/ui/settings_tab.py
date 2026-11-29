@@ -10,8 +10,8 @@ from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QSize
 from PySide6.QtGui import QFont, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
-    QTableWidgetItem, QHeaderView, QGroupBox, QCheckBox, QComboBox,
-    QSpinBox, QDialog, QMessageBox, QFrame, QScrollArea, QAbstractItemView,
+    QGroupBox, QCheckBox, QComboBox,
+    QSpinBox, QDialog, QMessageBox, QFrame, QScrollArea,
     QListWidget, QListWidgetItem, QStackedWidget
 )
 from playnexus.i18n import (
@@ -22,9 +22,9 @@ from playnexus.i18n import (
     tr,
 )
 from playnexus.services.controls import (
-    ACTIONS_INFO, get_all_bindings, set_binding, reset_default_bindings,
-    qt_key_to_name, qt_event_to_shortcut_name,
-    get_gamepad_binding, set_gamepad_binding, reset_default_gamepad_bindings
+    get_all_bindings, set_binding, reset_default_bindings,
+    qt_event_to_shortcut_name,
+    set_gamepad_binding, reset_default_gamepad_bindings
 )
 from playnexus.services.gamepad import poll_raw_gamepad_inputs
 from playnexus.services.emulator_templates import (

@@ -216,10 +216,6 @@ class _SidebarGroupHeader(QWidget):
         self._text = text.upper()
         self.setFixedHeight(28)
 
-    def set_title(self, text: str) -> None:
-        self._text = text.upper()
-        self.update()
-
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -281,11 +277,6 @@ class _SidebarNavButton(QPushButton):
             self._expanded = expanded
             self._sync_tooltip()
             self.update()
-
-    def set_label(self, label: str) -> None:
-        self._label = _strip_leading_emoji(label)
-        self._sync_tooltip()
-        self.update()
 
     def _sync_tooltip(self) -> None:
         self.setToolTip("" if self._expanded else self._label)

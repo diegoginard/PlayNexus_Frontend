@@ -5,7 +5,7 @@ from PySide6.QtGui import (
     QPen, QPainterPath, QPixmap
 )
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem,
+    QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem,
     QSlider, QLabel, QStyleOptionViewItem, QStyledItemDelegate, QStyle
 )
 from playnexus.i18n import tr
@@ -224,10 +224,6 @@ class GridLayout(BaseLayout):
     def _on_zoom_changed(self, value: int):
         self._apply_grid_size(value)
         self.render_games()
-
-    def set_platform_cache(self, platform_cache: dict):
-        """Actualiza la caché de plataformas por lista (para portadas generadas correctamente)."""
-        self._platform_cache = platform_cache
 
     def _on_cover_loaded(self, gid: int, tw: int, th: int, img):
         if img is not None and not img.isNull():

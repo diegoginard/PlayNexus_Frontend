@@ -1,12 +1,11 @@
 import os
-from pathlib import Path
 from PySide6.QtCore import Qt, QSize, QUrl, QRect, QPoint, QTimer, QModelIndex, QEvent
 from PySide6.QtGui import (
-    QFont, QColor, QPainter, QPainterPath, QPixmap, QIcon, QBrush, QPen
+    QFont, QColor, QPainter, QPainterPath, QPixmap, QBrush, QPen
 )
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
-    QListWidgetItem, QFrame, QSplitter, QStyleOptionViewItem, QStyledItemDelegate,
+    QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
+    QListWidgetItem, QFrame, QStyleOptionViewItem, QStyledItemDelegate,
     QStackedWidget, QStyle
 )
 
@@ -16,7 +15,7 @@ from playnexus.ui.layouts.base import (
     WheelPreloadWorker,
     CoverCacheLRU,
 )
-from playnexus.services.media import resolve_game_media, find_media_file, IMAGE_EXTS
+from playnexus.services.media import resolve_game_media
 from playnexus.ui.cover_utils import load_cover
 from playnexus.services.controls import (
     matches_action, ACTION_NAV_UP, ACTION_NAV_DOWN, ACTION_SELECT, ACTION_MUTE, ACTION_NAV_BACK,

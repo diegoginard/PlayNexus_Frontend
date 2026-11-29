@@ -19,7 +19,7 @@ from playnexus.services.controls import (
     ACTION_CLOSE_FRONTEND, ACTION_CLOSE_EMULATOR,
     ACTION_MUTE, ACTION_TOGGLE_FPS, ACTION_TOGGLE_BEZEL, ACTION_TOGGLE_FAVORITE,
     ACTION_FRONTEND_MENU, GAMEPAD_ACTION_ALIASES,
-    get_gamepad_binding, matches_gamepad_action
+    get_gamepad_binding
 )
 
 # Estructuras para XInput

@@ -9,14 +9,13 @@ Permite configurar:
 5. Lanzamiento directo del Frontend en pantalla completa.
 """
 
-import sys
 from pathlib import Path
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
-    QSpinBox, QGroupBox, QFrame, QScrollArea, QTableWidget, QTableWidgetItem,
-    QHeaderView, QMessageBox, QCheckBox, QLineEdit, QFileDialog,
+    QSpinBox, QGroupBox, QFrame, QScrollArea, QTableWidget, QMessageBox,
+    QCheckBox, QLineEdit, QFileDialog,
     QListWidget, QListWidgetItem, QStackedWidget
 )
 from playnexus.db import Database, APP_DIR
@@ -24,9 +23,6 @@ from playnexus.i18n import tr
 from playnexus.ui.layouts import get_available_layouts
 from playnexus.ui.settings_tab import SCREEN_MODES, RESOLUTIONS_LIST
 from playnexus.ui.shaders import (
-    EFFECT_PERF_PROFILES,
-    SHADER_PRESETS,
-    SHADER_TARGETS,
     get_effects_perf_profiles,
     get_shader_presets,
     get_shader_targets,
@@ -35,12 +31,10 @@ from playnexus.ui.shaders import (
     normalize_shader_target,
 )
 from playnexus.ui.gpu_renderer import (
-    RENDER_BACKEND_PROFILES,
     get_render_backend_profiles,
     normalize_render_backend,
 )
 from playnexus.ui.particles import (
-    PARTICLE_PRESETS,
     get_particle_presets,
     normalize_particle_preset,
 )

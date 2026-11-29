@@ -4,12 +4,11 @@ Diseñado para modo arcade y frontend a pantalla completa:
 - Totalmente navegable mediante Teclado y Mando / Gamepad (Flechas, Enter/A para confirmar, Escape/B para cancelar).
 - Estilo visual oscuro acorde al resto del frontend.
 """
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QGraphicsDropShadowEffect
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame
 )
-from PySide6.QtGui import QColor
 from playnexus.i18n import tr
 
 

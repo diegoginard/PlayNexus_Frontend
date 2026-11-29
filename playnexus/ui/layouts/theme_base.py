@@ -20,9 +20,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QPoint, QRect, QSize, QTimer, QUrl
+from PySide6.QtCore import Qt, QRect, QSize, QTimer, QUrl
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QFont,
     QFontDatabase,
@@ -1474,11 +1473,16 @@ class ConsoleThemeLayout(CommonThemeLayout):
             self._art_pix_cache.clear()
 
         b_file = self._pending_box_file
+        loaded_box: QPixmap | None = None
         if b_file and os.path.isfile(b_file):
             if b_file not in self._art_pix_cache:
                 p = QPixmap(b_file)
                 self._art_pix_cache[b_file] = p if not p.isNull() else None
-            self._current_box_pixmap = self._art_pix_cache.get(b_file)
+            loaded_box = self._art_pix_cache.get(b_file)
+        if loaded_box is not None and not loaded_box.isNull():
+            self._current_box_pixmap = loaded_box
+        elif self._pix_boxart_frame and not self._pix_boxart_frame.isNull():
+            self._current_box_pixmap = self._pix_boxart_frame
         elif self.BOXART_PLACEHOLDER:
             game = self.games[self.selected_index] if (self.games and 0 <= self.selected_index < len(self.games)) else {}
             title = game.get("title") or game.get("rom_name") or ""

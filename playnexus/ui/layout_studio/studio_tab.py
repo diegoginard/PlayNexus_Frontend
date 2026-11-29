@@ -6,15 +6,14 @@ import re
 import types
 import shutil
 import datetime
-import importlib.util
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, QRect, QPoint, QSize, Signal
-from PySide6.QtGui import QIcon, QFont, QColor, QImage, QPixmap, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer, QRect, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
-    QSplitter, QTabWidget, QMessageBox, QInputDialog, QFileDialog, QDialog,
+    QSplitter, QTabWidget, QMessageBox, QInputDialog, QDialog,
     QDialogButtonBox, QFormLayout, QLineEdit, QListWidget, QListWidgetItem,
     QSlider, QFrame, QSizePolicy
 )
@@ -22,7 +21,7 @@ from PySide6.QtWidgets import (
 from playnexus.i18n import tr
 from playnexus.services.library import discover_dynamic_columns_from_games
 from playnexus.services.themes import get_layouts_root, get_all_theme_layouts
-from playnexus.ui.layout_studio.models import LayoutProject, LayoutElement, CANONICAL_W, CANONICAL_H
+from playnexus.ui.layout_studio.models import LayoutProject, LayoutElement
 from playnexus.ui.layout_studio.templates import (
     TEMPLATES_LIBRARY, generate_layout_code, create_arcade_cabinet_template,
     setup_new_layout_files
@@ -31,7 +30,6 @@ from playnexus.ui.layout_studio.canvas import LayoutCanvasWidget
 from playnexus.ui.layout_studio.inspector import LayoutInspectorWidget
 from playnexus.ui.layout_studio.code_editor import LayoutCodeEditorWidget
 from playnexus.ui.layout_studio.runtime_hook import (
-    get_trimmed_image_info, should_trim_alpha,
     install_studio_overrides, update_studio_overrides, update_studio_effects,
     extract_elements_from_theme_instance,
     sync_quiet_studio_instance,

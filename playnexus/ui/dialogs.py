@@ -8,12 +8,12 @@ from PySide6.QtGui import QGuiApplication, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QLineEdit, QComboBox, QPushButton,
     QDialogButtonBox, QFileDialog, QMessageBox, QHBoxLayout, QWidget,
-    QTableWidget, QTableWidgetItem, QHeaderView, QLabel, QGroupBox,
-    QTextEdit, QAbstractItemView, QCheckBox, QSpinBox, QDoubleSpinBox, QFrame,
+    QTableWidget, QLabel, QGroupBox,
+    QTextEdit, QAbstractItemView, QCheckBox, QDoubleSpinBox, QFrame,
     QListWidget, QListWidgetItem, QScrollArea, QProgressBar, QPlainTextEdit
 )
 from playnexus.services.library import (
-    normalize_extensions, parse_extensions_list,
+    normalize_extensions,
     parse_rom_folders, format_rom_folders,
     FILTERABLE_FIELDS, FILTER_OPERATORS, SORT_MODES, SMART_COLLECTION_PRESETS,
     game_matches_filter,
@@ -1137,26 +1137,6 @@ class ListDialog(QDialog):
             dynamic_layout.addRow(label_text, row_widget)
             self.media_edits[key] = edit
 
-    @property
-    def boxart_edit(self):
-        return self.media_edits.get("boxart")
-
-    @property
-    def flyer_edit(self):
-        return self.media_edits.get("flyer")
-
-    @property
-    def wheel_edit(self):
-        return self.media_edits.get("wheel")
-
-    @property
-    def video_edit(self):
-        return self.media_edits.get("video")
-
-    @property
-    def cartart_edit(self):
-        return self.media_edits.get("cartart")
-
     def _set_rom_folders(self, folders_raw):
         """Establece las carpetas de ROMs en el listado visual y en el campo de texto."""
         folders = parse_rom_folders(folders_raw)
@@ -1705,14 +1685,6 @@ class EmulatorDialog(QDialog):
                 self.exit_loading_time_spin.setValue(float(tmpl["exit_loading_time"]))
             except Exception:
                 pass
-
-    def _preset_windows_cmd(self):
-        if not self.name.text().strip():
-            self.name.setText(tr("dlg.emu.windows_games_cmd", "Windows Games (cmd)"))
-        self.exe.setText("cmd")
-        self.args.setText('/c "[romfilename]"')
-        if not self.platform.text().strip():
-            self.platform.setText("PC Games")
 
     def pick_exe(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -2959,251 +2931,5 @@ class GameEditDialog(QDialog):
         )
         dlg.exec()
 
-
-def _get_resolutions_list() -> list[tuple[str, str]]:
-    return [
-        (tr("dlg.video.res_native", "Native / Automatic (Recommended)"), "native"),
-        ("3840 x 2160 (4K Ultra HD - 16:9)", "3840x2160"),
-        ("2560 x 1440 (2K QHD - 16:9)", "2560x1440"),
-        ("1920 x 1080 (Full HD 1080p - 16:9)", "1920x1080"),
-        ("1600 x 900 (HD+ - 16:9)", "1600x900"),
-        ("1366 x 768 (Laptop HD - 16:9)", "1366x768"),
-        ("1280 x 720 (HD 720p - 16:9)", "1280x720"),
-        ("1920 x 1200 (WUXGA - 16:10)", "1920x1200"),
-        ("1680 x 1050 (16:10)", "1680x1050"),
-        ("1280 x 800 (16:10)", "1280x800"),
-        ("1280 x 1024 (SXGA - 5:4)", "1280x1024"),
-        ("1024 x 768 (XGA - 4:3)", "1024x768"),
-        ("800 x 600 (SVGA - 4:3)", "800x600"),
-        ("640 x 480 (VGA - 4:3)", "640x480"),
-        (tr("dlg.video.res_custom", "Custom..."), "custom"),
-    ]
-
-
-def _get_screen_modes() -> list[tuple[str, str]]:
-    return [
-        (tr("dlg.video.mode_fullscreen", "Fullscreen"), "fullscreen"),
-        (tr("dlg.video.mode_borderless", "Borderless Window"), "borderless"),
-        (tr("dlg.video.mode_windowed", "Windowed Mode"), "windowed"),
-    ]
-
-
-RESOLUTIONS_LIST = _get_resolutions_list()
-SCREEN_MODES = _get_screen_modes()
-
-
-class VideoSettingsDialog(QDialog):
-    """
-    Diálogo para configurar la resolución, modo de pantalla completa y monitor
-    del Frontend / Reproductor de PlayNexus.
-    """
-    def __init__(self, db, parent=None):
-        super().__init__(parent)
-        self.db = db
-        self.setWindowTitle(tr("dlg.video.title", "Video & Display Settings"))
-        self.setMinimumWidth(540)
-
-        layout = QVBoxLayout(self)
-        layout.setSpacing(14)
-
-        header = QLabel(tr("dlg.video.header", "<b>Frontend Video Settings</b>"))
-        header.setStyleSheet("font-size: 11pt; color: #f1f3f9;")
-        layout.addWidget(header)
-
-        desc = QLabel(
-            tr(
-                "dlg.video.desc",
-                "Configure the resolution, fullscreen mode, and display "
-                "used when launching the game Frontend (PlayNexus_Launcher.bat).",
-            )
-        )
-        desc.setStyleSheet("color: #9aa5b8; font-size: 9pt;")
-        desc.setWordWrap(True)
-        layout.addWidget(desc)
-
-        form = QFormLayout()
-        form.setSpacing(12)
-
-        # 1. Modo de Pantalla
-        self.mode_combo = QComboBox()
-        for label, val in _get_screen_modes():
-            self.mode_combo.addItem(label, val)
-        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        form.addRow(tr("dlg.video.mode_label", "Display mode:"), self.mode_combo)
-
-        # 2. Resolución
-        self.res_combo = QComboBox()
-        for label, val in _get_resolutions_list():
-            self.res_combo.addItem(label, val)
-        self.res_combo.currentIndexChanged.connect(self._on_res_changed)
-        form.addRow(tr("dlg.video.res_label", "Resolution:"), self.res_combo)
-
-        # 3. Resolución personalizada (ancho x alto)
-        self.custom_row = QWidget()
-        custom_layout = QHBoxLayout(self.custom_row)
-        custom_layout.setContentsMargins(0, 0, 0, 0)
-        self.width_spin = QSpinBox()
-        self.width_spin.setRange(640, 7680)
-        self.width_spin.setValue(1920)
-        self.width_spin.setSuffix(" px")
-        self.height_spin = QSpinBox()
-        self.height_spin.setRange(480, 4320)
-        self.height_spin.setValue(1080)
-        self.height_spin.setSuffix(" px")
-        custom_layout.addWidget(QLabel(tr("dlg.video.width_label", "Width:")))
-        custom_layout.addWidget(self.width_spin)
-        custom_layout.addWidget(QLabel(tr("dlg.video.height_label", "Height:")))
-        custom_layout.addWidget(self.height_spin)
-        form.addRow(tr("dlg.video.custom_size_label", "Custom size:"), self.custom_row)
-        self.custom_row.setVisible(False)
-
-        # 4. Monitor / Pantalla de destino
-        self.screen_combo = QComboBox()
-        screens = QGuiApplication.screens()
-        primary = QGuiApplication.primaryScreen()
-        for idx, scr in enumerate(screens):
-            geo = scr.geometry()
-            tag = tr("dlg.video.monitor_primary", " [Primary]") if scr == primary else ""
-            self.screen_combo.addItem(
-                tr(
-                    "dlg.video.monitor_item",
-                    "Monitor {num}: {w}x{h} ({name}){tag}",
-                    num=idx + 1,
-                    w=geo.width(),
-                    h=geo.height(),
-                    name=scr.name(),
-                    tag=tag,
-                ),
-                idx,
-            )
-        self.screen_combo.currentIndexChanged.connect(self._update_info)
-        form.addRow(tr("dlg.video.monitor_label", "Target display:"), self.screen_combo)
-
-        # 5. Escala de interfaz (UI Scale)
-        self.scale_combo = QComboBox()
-        self.scale_combo.addItem(tr("dlg.video.scale_100", "100% (Normal)"), "100% (Normal)")
-        self.scale_combo.addItem("125%", "125%")
-        self.scale_combo.addItem("150%", "150%")
-        self.scale_combo.addItem("175%", "175%")
-        self.scale_combo.addItem(tr("dlg.video.scale_200", "200% (4K)"), "200% (4K)")
-        form.addRow(tr("dlg.video.scale_label", "Interface scale:"), self.scale_combo)
-
-        layout.addLayout(form)
-
-        # Nota informativa
-        note_box = QGroupBox(tr("dlg.video.summary_group", "Display summary"))
-        note_layout = QVBoxLayout(note_box)
-        self.info_label = QLabel()
-        self.info_label.setStyleSheet("color: #a0aec0; font-size: 9pt;")
-        self.info_label.setWordWrap(True)
-        note_layout.addWidget(self.info_label)
-        layout.addWidget(note_box)
-
-        # Botones
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        _localize_dialog_buttons(buttons)
-        buttons.accepted.connect(self.save)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-        self._load_current_settings()
-        self._update_info()
-
-    def _on_mode_changed(self):
-        mode = self.mode_combo.currentData()
-        # En modo ventana o sin bordes se puede elegir resolución
-        self.res_combo.setEnabled(mode != "fullscreen")
-        self._update_info()
-
-    def _on_res_changed(self):
-        val = self.res_combo.currentData()
-        self.custom_row.setVisible(val == "custom")
-        self._update_info()
-
-    def _update_info(self):
-        mode = self.mode_combo.currentData()
-        res = self.res_combo.currentData()
-        screens = QGuiApplication.screens()
-        s_idx = self.screen_combo.currentIndex()
-        cur_screen = screens[s_idx] if 0 <= s_idx < len(screens) else QGuiApplication.primaryScreen()
-        geo = cur_screen.geometry() if cur_screen else None
-        geo_str = f"{geo.width()}x{geo.height()}" if geo else tr("dlg.video.screen_fallback", "display")
-
-        if mode == "fullscreen":
-            msg = tr(
-                "dlg.video.info_fullscreen",
-                "The Frontend will start in <b>Fullscreen</b> filling the entire display ({geo}). Ideal for arcade cabinets and TVs.",
-                geo=geo_str,
-            )
-        elif mode == "borderless":
-            msg = tr(
-                "dlg.video.info_borderless",
-                "The Frontend will start in a <b>Borderless Window</b> fitted to the display resolution ({geo}).",
-                geo=geo_str,
-            )
-        else:
-            if res == "native":
-                msg = tr(
-                    "dlg.video.info_windowed_native",
-                    "<b>Windowed</b> mode automatically fitted to the display dimensions ({geo}).",
-                    geo=geo_str,
-                )
-            elif res == "custom":
-                msg = tr(
-                    "dlg.video.info_windowed_custom",
-                    "<b>Windowed</b> mode with custom resolution of <b>{w} x {h}</b> pixels.",
-                    w=self.width_spin.value(),
-                    h=self.height_spin.value(),
-                )
-            else:
-                msg = tr(
-                    "dlg.video.info_windowed_fixed",
-                    "<b>Windowed</b> mode with fixed resolution of <b>{res}</b> pixels.",
-                    res=res,
-                )
-        self.info_label.setText(msg)
-
-    def _load_current_settings(self):
-        mode = self.db.get_setting("video_mode", "fullscreen")
-        idx = self.mode_combo.findData(mode)
-        if idx >= 0:
-            self.mode_combo.setCurrentIndex(idx)
-
-        res = self.db.get_setting("video_resolution", "native")
-        idx_r = self.res_combo.findData(res)
-        if idx_r >= 0:
-            self.res_combo.setCurrentIndex(idx_r)
-        else:
-            idx_cust = self.res_combo.findData("custom")
-            if idx_cust >= 0:
-                self.res_combo.setCurrentIndex(idx_cust)
-
-        self.width_spin.setValue(int(self.db.get_setting("video_custom_width", "1920")))
-        self.height_spin.setValue(int(self.db.get_setting("video_custom_height", "1080")))
-
-        mon_idx = int(self.db.get_setting("video_monitor", "0"))
-        if 0 <= mon_idx < self.screen_combo.count():
-            self.screen_combo.setCurrentIndex(mon_idx)
-
-        scale = self.db.get_setting("video_ui_scale", "100% (Normal)")
-        idx_s = self.scale_combo.findData(scale)
-        if idx_s < 0:
-            idx_s = self.scale_combo.findText(scale)
-        if idx_s >= 0:
-            self.scale_combo.setCurrentIndex(idx_s)
-
-        self._on_mode_changed()
-        self._on_res_changed()
-
-    def save(self):
-        mode = self.mode_combo.currentData()
-        res = self.res_combo.currentData()
-        self.db.set_setting("video_mode", mode)
-        self.db.set_setting("video_resolution", res)
-        self.db.set_setting("video_custom_width", str(self.width_spin.value()))
-        self.db.set_setting("video_custom_height", str(self.height_spin.value()))
-        self.db.set_setting("video_monitor", str(self.screen_combo.currentData()))
-        self.db.set_setting("video_ui_scale", self.scale_combo.currentData() or self.scale_combo.currentText())
-        self.accept()
 
 

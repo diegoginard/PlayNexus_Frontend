@@ -6,7 +6,6 @@ import math
 import os
 import struct
 import time
-from pathlib import Path
 from typing import Any
 import weakref
 
@@ -15,7 +14,7 @@ try:
 except Exception:  # pragma: no cover
     shiboken6 = None  # type: ignore[assignment]
 
-from PySide6.QtCore import QCoreApplication, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QImage,
@@ -94,16 +93,6 @@ def get_effects_perf_profiles() -> list[tuple[str, str]]:
 def get_shader_label(key: str, default: str | None = None) -> str:
     """Devuelve la etiqueta localizada para un preset de shader."""
     return dict(get_shader_presets()).get(key, key if default is None else default)
-
-
-def get_target_label(key: str, default: str | None = None) -> str:
-    """Devuelve la etiqueta localizada para un objetivo de shader."""
-    return dict(get_shader_targets()).get(key, key if default is None else default)
-
-
-def get_perf_label(key: str, default: str | None = None) -> str:
-    """Devuelve la etiqueta localizada para un perfil de rendimiento."""
-    return dict(get_effects_perf_profiles()).get(key, key if default is None else default)
 
 
 SHADER_PRESETS: list[tuple[str, str]] = get_shader_presets()

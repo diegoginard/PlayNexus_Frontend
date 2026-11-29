@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
 from playnexus.i18n import tr
 from playnexus.ui.layout_studio.models import LayoutElement, LayoutProject, CANONICAL_W, CANONICAL_H
 
@@ -333,7 +332,6 @@ TEMPLATES_LIBRARY = {
 from playnexus.ui.layout_studio.canonical_template import (
     generate_canonical_theme_layout_code,
     setup_new_layout_files,
-    get_default_media_requirements,
 )
 
 

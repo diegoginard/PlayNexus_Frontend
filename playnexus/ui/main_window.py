@@ -5,18 +5,18 @@ import subprocess
 from pathlib import Path
 import playnexus
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QUrl, QEvent
-from PySide6.QtGui import QAction, QFont, QIcon, QColor, QPixmap
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QLabel,
-    QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QHeaderView,
+    QListWidget, QListWidgetItem, QTableWidget, QHeaderView,
     QPushButton, QComboBox, QLineEdit, QFileDialog, QMessageBox, QSplitter,
-    QGroupBox, QFormLayout, QAbstractItemView, QMenu, QToolBar, QStackedWidget,
+    QGroupBox, QMenu, QToolBar, QStackedWidget,
     QFrame, QTabWidget, QCheckBox, QScrollArea, QSizePolicy
 )
 from playnexus.db import Database, format_play_time
 from playnexus.i18n import init_i18n, tr
 from playnexus.services.library import (
-    scan_rom_folder, import_scanned_games, add_game, parse_extensions_list,
+    add_game, parse_extensions_list,
     parse_rom_xml, enrich_game_dict,
     parse_rom_folders, format_rom_folders, sync_filtered_list_games,
     sync_filtered_lists_for_source, extract_custom_game_properties,
@@ -25,15 +25,15 @@ from playnexus.services.library import (
 from playnexus.services.media import clear_media_cache, is_game_vertical
 from playnexus.services.launcher import launch_game, resolve_emulator
 from playnexus.ui.dialogs import (
-    EmulatorDialog, ListDialog, EmulatorManagerDialog, EmulatorManagerWidget,
-    ScanSummaryDialog, GameEditDialog, ScanProgressDialog
+    ListDialog, EmulatorManagerWidget,
+    GameEditDialog, ScanProgressDialog
 )
 from playnexus.ui.frontend_tab import FrontendSettingsWidget
 from playnexus.ui.settings_tab import SystemSettingsWidget
 from playnexus.ui.sidebar_nav import SidebarShellWidget
 from playnexus.ui.layout_studio import LayoutStudioWidget
-from playnexus.ui.layouts import LAYOUT_REGISTRY, get_available_layouts, create_layout, resolve_theme_name
-from playnexus import __version__, __version_full__
+from playnexus.ui.layouts import get_available_layouts, create_layout, resolve_theme_name
+from playnexus import __version_full__
 
 DARK_STYLESHEET = """
 QMainWindow, QWidget {
@@ -908,16 +908,12 @@ class MainWindow(QMainWindow):
                 tr("mw.list.select_to_edit", "Select a list to edit."),
             )
             return
-        self._edit_list_by_id(self.current_list_id, from_rom_manager=False)
+        self._edit_list_by_id(self.current_list_id)
 
-    def _finish_edit_list_refresh(self, edited_list_id: int, from_rom_manager: bool):
+    def _finish_edit_list_refresh(self):
         self.refresh_lists(select_id=self.current_list_id)
-        if from_rom_manager and self.main_tabs.currentIndex() != 0:
-            self._stop_library_layouts_media()
-            if getattr(self, "rom_manager_tab", None):
-                self.rom_manager_tab.refresh_sources(select_list_id=edited_list_id, auto_scan=True)
 
-    def _edit_list_by_id(self, list_id: int, from_rom_manager: bool = False):
+    def _edit_list_by_id(self, list_id: int):
         row = self.db.get_list(list_id)
         if not row:
             return
@@ -995,12 +991,12 @@ class MainWindow(QMainWindow):
                 clear_media_cache()
                 if list_type == "menu":
                     self.db.set_menu_items(list_id, selected_list_ids)
-                    self._finish_edit_list_refresh(list_id, from_rom_manager)
+                    self._finish_edit_list_refresh()
                     self.statusBar().showMessage(tr("mw.list.menu_updated", "Menu '{name}' updated.", name=name), 4000)
                     return
                 elif list_type == "filtered":
                     synced = sync_filtered_list_games(self.db, list_id)
-                    self._finish_edit_list_refresh(list_id, from_rom_manager)
+                    self._finish_edit_list_refresh()
                     self.statusBar().showMessage(
                         tr("mw.list.filtered_synced", "Filtered list '{name}' synced with {count} matching game(s).", name=name, count=synced),
                         5000,
@@ -1024,7 +1020,7 @@ class MainWindow(QMainWindow):
                         filter_match_mode=filter_match_mode,
                     )
                     progress_dlg.exec()
-                    self._finish_edit_list_refresh(list_id, from_rom_manager)
+                    self._finish_edit_list_refresh()
                     if progress_dlg.stats:
                         self.statusBar().showMessage(
                             tr("mw.list.updated_count", "List '{name}' updated with {count} game(s).", name=name, count=progress_dlg.stats["added"]),
@@ -1038,13 +1034,13 @@ class MainWindow(QMainWindow):
                         )
                 elif list_type == "games" and not rom_folders and (auto_scan or folders_changed):
                     self.db.clear_list_games(list_id)
-                    self._finish_edit_list_refresh(list_id, from_rom_manager)
+                    self._finish_edit_list_refresh()
                     self.statusBar().showMessage(
                         tr("mw.list.updated_no_folders", "List '{name}' updated (no ROM folders).", name=name),
                         4000,
                     )
                 else:
-                    self._finish_edit_list_refresh(list_id, from_rom_manager)
+                    self._finish_edit_list_refresh()
                     self.statusBar().showMessage(tr("mw.list.updated", "List '{name}' updated.", name=name), 4000)
             except Exception as e:
                 QMessageBox.critical(
@@ -2083,38 +2079,6 @@ class MainWindow(QMainWindow):
                 tr("mw.game.file_missing_msg", "The file does not exist on disk:\n{path}", path=p),
             )
 
-    def _show_game_context_menu(self, pos):
-        if not self.current_game_id:
-            return
-        game_row_ctx = self.db.get_game(self.current_game_id)
-        list_row_ctx = self.db.get_list(self.current_list_id) if self.current_list_id else None
-        from playnexus.services.media import resolve_game_manual_pdf
-        manual_ctx = resolve_game_manual_pdf(game_row_ctx, list_row=list_row_ctx) if game_row_ctx else ""
-
-        menu = QMenu(self)
-        play_act = menu.addAction(tr("mw.game_ctx.launch", "▶ Launch game"))
-        edit_act = menu.addAction(tr("mw.game_ctx.edit_game", "✎ Edit game…"))
-        ra_act = menu.addAction(tr("mw.game_ctx.ra", "🏆 RetroAchievements…"))
-        manual_act = menu.addAction(tr("mw.game_ctx.manual", "📖 View PDF Manual…")) if manual_ctx else None
-        loc_act = menu.addAction(tr("mw.game_ctx.open_loc", "📂 Open file location"))
-        menu.addSeparator()
-        del_act = menu.addAction(tr("mw.game_ctx.remove", "🗑 Remove from library"))
-
-        sender = self.sender()
-        action = menu.exec(sender.mapToGlobal(pos))
-        if action == play_act:
-            self.launch_selected()
-        elif action == edit_act:
-            self.edit_selected_game()
-        elif action == ra_act:
-            self._open_selected_game_ra()
-        elif manual_act and action == manual_act:
-            self._open_selected_game_manual()
-        elif action == loc_act:
-            self.open_rom_location()
-        elif action == del_act:
-            self.remove_game()
-
     # -------------------------------------------------------------
     # GESTIÓN DE EMULADORES Y LANZAMIENTO
     # -------------------------------------------------------------
@@ -2134,10 +2098,6 @@ class MainWindow(QMainWindow):
                 self.override_combo.blockSignals(True)
                 self.override_combo.setCurrentIndex(max(idx, 0))
                 self.override_combo.blockSignals(False)
-
-    def manage_emulators(self):
-        """Abre directamente la sección de Administrar Emuladores."""
-        self.main_tabs.setCurrentWidget(self.emulator_tab)
 
     def launch_selected(self, *args):
         if not self.current_game_id:
@@ -2197,20 +2157,11 @@ class MainWindow(QMainWindow):
                     pass
             QMessageBox.critical(self, tr("mw.launch.error_title", "Could Not Launch Game"), str(e))
 
-    def open_system_settings_tab(self):
-        """Abre directamente la pestaña de Configuración del Sistema."""
-        self.main_tabs.setCurrentWidget(self.settings_tab)
-
-    def open_frontend_tab(self):
-        """Abre directamente la pestaña de Modo Frontend."""
-        self.main_tabs.setCurrentWidget(self.frontend_tab)
-
     def _ensure_rom_manager_tab(self):
         if self.rom_manager_tab is None:
             from playnexus.ui.rom_manager_tab import RomManagerWidget
             self.rom_manager_tab = RomManagerWidget(self.db, self._rom_manager_container)
             self.rom_manager_tab.list_updated.connect(self._on_rom_manager_list_updated)
-            self.rom_manager_tab.edit_list_requested.connect(self._on_rom_manager_edit_list)
             self.rom_manager_tab.games_metadata_updated.connect(self._on_rom_manager_games_updated)
             self._rom_manager_container.layout().addWidget(self.rom_manager_tab)
         return self.rom_manager_tab
@@ -2235,9 +2186,6 @@ class MainWindow(QMainWindow):
                     self.layout_combo.setCurrentText(target_lay)
                     self.layout_combo.blockSignals(False)
                     self._pending_layout_reload = True
-
-    def _on_rom_manager_edit_list(self, list_id: int):
-        self._edit_list_by_id(list_id, from_rom_manager=True)
 
     def _on_rom_manager_games_updated(self, list_id: int):
         """Refresca datos de biblioteca cuando el scraper o eliminador del Rom Manager modifica juegos de la lista."""

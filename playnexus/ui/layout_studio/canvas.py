@@ -5,10 +5,10 @@ import math
 import time
 from pathlib import Path
 from typing import Any
-from PySide6.QtCore import Qt, QRectF, QPointF, QPoint, Signal, QSize, QRect, QUrl, QTimer
+from PySide6.QtCore import Qt, QRectF, QPointF, Signal, QRect, QUrl, QTimer
 from PySide6.QtGui import (
-    QPainter, QColor, QFont, QPen, QBrush, QPainterPath, QTransform,
-    QPolygonF, QImage, QPixmap, QCursor
+    QPainter, QColor, QFont, QPen, QBrush, QTransform,
+    QPolygonF, QPixmap
 )
 from PySide6.QtWidgets import QWidget
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink

@@ -24,20 +24,19 @@ Interactividad:
 import os
 import random
 import time
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl, QTimer, Signal, QRect, QRectF, QPoint
 from PySide6.QtGui import (
-    QPainter, QPixmap, QColor, QFont, QFontMetrics, QPen, QImage, QTransform
+    QPainter, QPixmap, QColor, QFont, QFontMetrics, QPen, QImage
 )
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QStackedWidget, QApplication
+    QWidget, QVBoxLayout, QStackedWidget
 )
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 
 from playnexus.services.media import resolve_game_media
 from playnexus.services.controls import (
-    matches_action, ACTION_SELECT, ACTION_NAV_BACK, ACTION_CLOSE_FRONTEND
+    matches_action, ACTION_SELECT
 )
 from playnexus.ui.gpu_renderer import (
     GpuQuadCommand,

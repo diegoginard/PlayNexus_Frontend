@@ -1,6 +1,5 @@
 import sys
 import os
-import random
 from pathlib import Path
 
 from playnexus.i18n import tr

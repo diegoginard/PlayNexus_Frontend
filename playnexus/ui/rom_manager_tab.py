@@ -22,9 +22,9 @@ from PySide6.QtGui import (
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
-    QLineEdit, QTableWidget, QTableWidgetItem, QHeaderView, QSplitter,
-    QFrame, QStackedWidget, QSlider, QCheckBox, QFileDialog, QMessageBox,
-    QAbstractItemView, QProgressBar, QScrollArea, QSizePolicy, QListWidget,
+    QLineEdit, QTableWidget, QTableWidgetItem, QSplitter,
+    QFrame, QSlider, QCheckBox, QFileDialog, QMessageBox,
+    QAbstractItemView, QProgressBar, QSizePolicy, QListWidget,
     QListWidgetItem, QApplication, QMenu, QLayout, QLayoutItem, QDialog,
     QToolButton, QRadioButton, QStyle, QStyleOptionSlider
 )
@@ -233,13 +233,6 @@ class MediaCanvasWidget(QWidget):
         self._video_image = None
         self._empty_title = tr("rom_mgr.loading_video", "Loading video…")
         self._empty_subtitle = filename
-        self.update()
-
-    def set_video_frame(self, frame_image: QImage | None):
-        self._hide_gpu_video()
-        self._mode = "video"
-        self._pixmap = None
-        self._video_image = frame_image
         self.update()
 
     def present_video_frame(self, frame) -> bool:
@@ -1400,7 +1393,6 @@ class RomManagerWidget(QWidget):
     """
 
     list_updated = Signal(int)        # Emite list_id cuando se actualiza layout o carpeta de una lista
-    edit_list_requested = Signal(int) # Pide a MainWindow abrir ListDialog completo para esa lista
     games_metadata_updated = Signal(int)  # Emite list_id cuando el scraper actualiza metadatos de juegos
 
     def __init__(self, db: Database, parent=None):
@@ -1770,7 +1762,6 @@ class RomManagerWidget(QWidget):
         finally:
             self._syncing_controls = False
 
-        self._refresh_requirements_bar()
         cur_id = self.list_combo.currentData()
         if cur_id is None:
             self._reset_audit_view(tr("rom_mgr.no_lists_msg", "No lists available in the database."))
@@ -1835,7 +1826,6 @@ class RomManagerWidget(QWidget):
         if self._syncing_controls:
             return
         self._sync_layout_from_selected_list()
-        self._refresh_requirements_bar()
         self._reset_audit_view(
             tr("rom_mgr.list_changed_msg", "List changed. Press <b>Scan Media</b> or start analysis.")
         )
@@ -1846,7 +1836,6 @@ class RomManagerWidget(QWidget):
         if self._syncing_controls:
             return
         self._update_apply_layout_button()
-        self._refresh_requirements_bar()
         if self._summary is not None and self.list_combo.currentData():
             self.start_scan()
 
@@ -1869,14 +1858,6 @@ class RomManagerWidget(QWidget):
                 name=row["name"],
             ),
         )
-
-    def _request_edit_current_list(self):
-        row = self._current_list_row()
-        if row:
-            self.edit_list_requested.emit(int(row["id"]))
-
-    def _refresh_requirements_bar(self):
-        return
 
     def _reset_audit_view(self, message: str):
         self.previewer.stop_and_release()
@@ -1981,7 +1962,6 @@ class RomManagerWidget(QWidget):
         self.btn_export.setEnabled(summary.total_roms > 0)
         self.btn_scrape.setEnabled(summary.total_roms > 0 and summary.list_type != "menu")
 
-        self._refresh_requirements_bar()
         self._update_summary_banner()
         self._populate_table()
 
@@ -2781,7 +2761,6 @@ class RomManagerWidget(QWidget):
 
         self._selected_game_id = int(rom.game_id)
         self._recompute_summary_counts()
-        self._refresh_requirements_bar()
         self._update_summary_banner()
         self._populate_table()
         self._refresh_list_combo_counts()
@@ -2863,7 +2842,6 @@ class RomManagerWidget(QWidget):
         self.btn_export.setEnabled(s.total_roms > 0)
         self.btn_scrape.setEnabled(s.total_roms > 0 and s.list_type != "menu")
         self._recompute_summary_counts()
-        self._refresh_requirements_bar()
         self._update_summary_banner()
         self._populate_table()
         self._refresh_list_combo_counts()
@@ -2976,7 +2954,6 @@ class RomManagerWidget(QWidget):
             )
 
         self._recompute_summary_counts()
-        self._refresh_requirements_bar()
         self._update_summary_banner()
         self._populate_table()
         self.list_updated.emit(self._summary.list_id if self._summary else 0)

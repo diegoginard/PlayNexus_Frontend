@@ -744,69 +744,6 @@ def enrich_game_dict(row) -> dict:
     return d
 
 
-def apply_xml_to_list(db, list_id: int, xml_path: str | Path | None = None, xml_map: dict[str, dict] | None = None) -> dict:
-    """
-    Asocia las ROMs ya registradas en una lista con el archivo XML indicado,
-    asignándoles su nombre completo y todas sus propiedades.
-    """
-    if xml_map is None:
-        if not xml_path:
-            row_l = db.get_list(list_id)
-            xml_path = row_l.get("xml_path", "") if row_l else ""
-        if not xml_path or not Path(xml_path).is_file():
-            return {"total_games": 0, "matched": 0}
-        xml_map = parse_rom_xml(xml_path)
-
-    games = db.get_games(list_id, enriched=False)
-    matched = 0
-
-    batch_ctx = db.batch() if hasattr(db, "batch") else nullcontext()
-    with batch_ctx:
-        for g in games:
-            g_dict = dict(g)
-            rom_path = g_dict.get("rom_path") or ""
-            if not rom_path:
-                continue
-            info = lookup_xml_for_rom(xml_map, rom_path)
-            if not info:
-                continue
-
-            new_title = info.get("title") or Path(rom_path).stem
-            rom_name = info.get("rom_name") or Path(rom_path).stem
-            year = info.get("year") or g_dict.get("year") or ""
-            manufacturer = info.get("manufacturer") or g_dict.get("manufacturer") or ""
-            genre = info.get("genre") or g_dict.get("genre") or ""
-            players = info.get("players") or g_dict.get("players") or ""
-            cloneof = info.get("cloneof") or g_dict.get("cloneof") or ""
-            rating = info.get("rating") or g_dict.get("rating") or ""
-            crc = info.get("crc") or g_dict.get("crc") or ""
-            sourcefile = info.get("sourcefile") or g_dict.get("sourcefile") or ""
-            notes = g_dict.get("notes") or info.get("notes") or ""
-            xml_metadata = json.dumps(info.get("properties", {}), ensure_ascii=False)
-
-            db.update_game(
-                g_dict["id"],
-                title=new_title,
-                rom_name=rom_name,
-                year=year,
-                manufacturer=manufacturer,
-                genre=genre,
-                players=players,
-                cloneof=cloneof,
-                rating=rating,
-                crc=crc,
-                sourcefile=sourcefile,
-                notes=notes,
-                xml_metadata=xml_metadata,
-            )
-            matched += 1
-
-    return {
-        "total_games": len(games),
-        "matched": matched,
-    }
-
-
 def import_scanned_games(
     db,
     list_id: int,

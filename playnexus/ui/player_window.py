@@ -6,7 +6,7 @@ from collections import deque
 import subprocess
 from pathlib import Path
 import playnexus
-from PySide6.QtCore import Qt, QPoint, QSize, QTimer, QEvent, QPropertyAnimation, QEasingCurve
+from PySide6.QtCore import Qt, QSize, QTimer, QEvent, QPropertyAnimation, QEasingCurve
 from PySide6.QtGui import QFont, QKeySequence, QShortcut, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QLabel,
@@ -39,11 +39,10 @@ from playnexus.ui.layout_studio.runtime_hook import (
     apply_render_backend_to_layout,
     update_studio_effects,
 )
-from playnexus.ui.layouts import LAYOUT_REGISTRY, get_available_layouts, create_layout, resolve_theme_name
+from playnexus.ui.layouts import get_available_layouts, create_layout, resolve_theme_name
 from playnexus.ui.shaders import (
     install_layout_runtime_fx_hook,
     resolve_widget_effect_settings,
-    SHADER_LABELS,
     get_shader_label,
     normalize_shader_preset,
     normalize_shader_target,
@@ -51,7 +50,6 @@ from playnexus.ui.shaders import (
 )
 from playnexus.ui.particles import (
     RetroEffectOverlayWidget,
-    PARTICLE_LABELS,
     get_particle_label,
     normalize_particle_preset,
 )

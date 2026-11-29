@@ -21,7 +21,7 @@ import time
 from playnexus.db import APP_DIR
 from playnexus.i18n import tr
 from playnexus.services.library import sync_filtered_list_games
-from playnexus.services.media import IMAGE_EXTS, VIDEO_EXTS, clear_media_cache
+from playnexus.services.media import VIDEO_EXTS, clear_media_cache
 from playnexus.services.rom_manager import _unlink_with_retry
 from playnexus.services.scraper.systems import clean_rom_search_title, normalize_match_key
 

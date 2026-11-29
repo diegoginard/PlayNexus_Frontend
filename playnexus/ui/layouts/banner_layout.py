@@ -1,11 +1,11 @@
 from pathlib import Path
 from PySide6.QtCore import Qt, QPoint, QRect, QModelIndex, QSize
 from PySide6.QtGui import (
-    QFont, QColor, QLinearGradient, QBrush, QPainter,
+    QFont, QColor, QBrush, QPainter,
     QPen, QPainterPath, QPixmap
 )
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QListWidget, QListWidgetItem,
+    QListWidget, QListWidgetItem,
     QStyleOptionViewItem, QStyledItemDelegate, QStyle
 )
 from playnexus.i18n import tr

@@ -10,14 +10,13 @@ de su renderizado, animaciones, geometría, audio y controles.
 Este archivo actúa exclusivamente como un cargador liviano y despachador dinámico
 para instanciar el layout correspondiente según el sistema seleccionado.
 """
-import os
 import sys
 import importlib.util
 from pathlib import Path
 from typing import Any
 
 from playnexus.ui.layouts.base import BaseLayout
-from playnexus.ui.layouts.theme_base import CommonThemeLayout, ConsoleThemeLayout
+from playnexus.ui.layouts.theme_base import CommonThemeLayout
 from playnexus.services.themes import get_theme_info
 
 # Alias de compatibilidad (CommonThemeLayout hereda de BaseLayout)

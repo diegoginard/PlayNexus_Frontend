@@ -65,6 +65,7 @@ class ThemeLayout(ConsoleThemeLayout):
     BOXART_BOTTOM_Y = 0.960
     BOXART_ANCHOR = "bottom"
     BOXART_SLIDE_OFFSET_X = -0.50
+    BOXART_PLACEHOLDER = False
 
     BOTTOM_BAR_BG_COLOR = (8, 10, 20, 235)
     BOTTOM_COUNTER_COLOR = (180, 210, 255)

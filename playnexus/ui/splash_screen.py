@@ -6,7 +6,7 @@ Permite omitir el video al instante mediante cualquier tecla, botón de gamepad 
 from __future__ import annotations
 import sys
 from pathlib import Path
-from PySide6.QtCore import Qt, QUrl, Signal, QTimer
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtWidgets import QWidget, QVBoxLayout
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget

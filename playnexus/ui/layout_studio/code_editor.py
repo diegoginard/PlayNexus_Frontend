@@ -5,11 +5,11 @@ import ast
 from PySide6.QtCore import Qt, QRect, QSize, Signal
 from PySide6.QtGui import (
     QColor, QFont, QPainter, QTextFormat, QSyntaxHighlighter,
-    QTextCharFormat, QTextCursor
+    QTextCharFormat
 )
 from PySide6.QtWidgets import (
     QWidget, QPlainTextEdit, QTextEdit, QVBoxLayout, QHBoxLayout, QPushButton,
-    QLabel, QFrame
+    QLabel
 )
 
 from playnexus.i18n import tr
