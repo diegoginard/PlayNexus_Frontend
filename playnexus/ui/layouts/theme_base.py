@@ -101,6 +101,8 @@ class CommonThemeLayout(BaseLayout):
     WHEEL_CARD_SELECTED_BORDER = (255, 255, 255, 230)
     WHEEL_CARD_BORDER = (75, 85, 115, 130)
     WHEEL_FADEOUT_DELAY_MS: int | None = None
+    WHEEL_OFFSET_X = 0.0
+    WHEEL_OFFSET_Y = 0.0
 
     # Puntero e intervalos estándar
     POINTER_REST_X_RATIO = 0.905
@@ -198,10 +200,12 @@ class CommonThemeLayout(BaseLayout):
         self._pointer_pulse_x_ratio = float(self.POINTER_PULSE_X_RATIO)
         self._pointer_current_x_ratio = self._pointer_rest_x_ratio
         self._pointer_anim_tick = 0
+        self._pointer_anim_interval = 16
+        self._pointer_anim_enabled = bool(self._pix_pointer)
         self._pointer_anim_timer = QTimer(self)
         self._pointer_anim_timer.timeout.connect(self._on_pointer_tick)
-        if self._pix_pointer:
-            self._pointer_anim_timer.start(16)
+        if self._pointer_anim_enabled:
+            self._pointer_anim_timer.start(self._pointer_anim_interval)
 
         # Tipografías
         self._font_title = "sans-serif"
@@ -239,6 +243,7 @@ class CommonThemeLayout(BaseLayout):
         self._commit_timer.timeout.connect(self._commit_selection)
 
         self._init_extra_resources()
+        self.configure_animations()
 
     def _init_extra_resources(self):
         """Hook para que subclases carguen recursos e inicialicen animaciones propias."""
@@ -525,6 +530,16 @@ class CommonThemeLayout(BaseLayout):
 
     def pause_media(self):
         """Pausa temporalmente el video (ej. mientras corre un emulador o al ocultarse)."""
+        was_active_or_pending = bool(
+            self._want_video_playing
+            or (self._pending_video_path and self._video_debounce_timer.isActive())
+        )
+        for tname in ("_video_debounce_timer", "_video_watchdog_timer"):
+            tmr = getattr(self, tname, None)
+            if tmr and tmr.isActive():
+                tmr.stop()
+        if was_active_or_pending and self._pending_video_path:
+            self._pending_video_play_on_show = True
         if self.player:
             try:
                 self.player.pause()
@@ -532,18 +547,37 @@ class CommonThemeLayout(BaseLayout):
                 pass
         self._apply_audio_state(active=False)
 
+    def _restore_selected_video(self):
+        """Restaura el video del ítem actualmente seleccionado cuando fue detenido previamente."""
+        self._update_current_selection()
+
     def resume_media(self):
-        """Reanuda el video si había reproducción pendiente o activa."""
-        if self._pending_video_play_on_show and self._pending_video_path:
-            self._play_debounced_video()
+        """Reanuda el video si había reproducción pendiente/activa o restaura el del juego actual."""
+        if not self.isVisible():
+            if self._pending_video_path or self._want_video_playing:
+                self._pending_video_play_on_show = True
             return
-        if self._want_video_playing and self.player and self.isVisible():
+        if self._pending_video_path and os.path.isfile(self._pending_video_path):
+            source_url = QUrl.fromLocalFile(self._pending_video_path)
+            if (
+                self._pending_video_play_on_show
+                or not self._want_video_playing
+                or not self.player
+                or self.player.source() != source_url
+            ):
+                self._play_debounced_video()
+                return
             self._apply_audio_state(active=True)
             try:
                 if self.player.playbackState() != QMediaPlayer.PlayingState:
                     self.player.play()
+                if hasattr(self, "_video_watchdog_timer"):
+                    self._video_watchdog_timer.start()
             except Exception:
                 pass
+            return
+        if self.games and 0 <= self.selected_index < len(self.games):
+            self._restore_selected_video()
 
     def stop_media(self):
         """Detiene el reproductor y todos los temporizadores de confirmación."""
@@ -876,8 +910,8 @@ class CommonThemeLayout(BaseLayout):
             i1 = min(i0 + 1, 13)
             p = pos - i0
 
-            rx = self.CONVEYOR_X[i0] + p * (self.CONVEYOR_X[i1] - self.CONVEYOR_X[i0])
-            ry = self.CONVEYOR_Y[i0] + p * (self.CONVEYOR_Y[i1] - self.CONVEYOR_Y[i0])
+            rx = self.CONVEYOR_X[i0] + p * (self.CONVEYOR_X[i1] - self.CONVEYOR_X[i0]) + float(self.WHEEL_OFFSET_X)
+            ry = self.CONVEYOR_Y[i0] + p * (self.CONVEYOR_Y[i1] - self.CONVEYOR_Y[i0]) + float(self.WHEEL_OFFSET_Y)
             rw = self.CONVEYOR_W[i0] + p * (self.CONVEYOR_W[i1] - self.CONVEYOR_W[i0])
             rh = self.CONVEYOR_H[i0] + p * (self.CONVEYOR_H[i1] - self.CONVEYOR_H[i0])
             angle = self.CONVEYOR_R[i0] + p * (self.CONVEYOR_R[i1] - self.CONVEYOR_R[i0])
@@ -1100,8 +1134,8 @@ class CommonThemeLayout(BaseLayout):
                 i0 = int(math.floor(pos_idx))
                 i1 = min(i0 + 1, 13)
                 p = pos_idx - i0
-                rx = self.CONVEYOR_X[i0] + p * (self.CONVEYOR_X[i1] - self.CONVEYOR_X[i0])
-                ry = self.CONVEYOR_Y[i0] + p * (self.CONVEYOR_Y[i1] - self.CONVEYOR_Y[i0])
+                rx = self.CONVEYOR_X[i0] + p * (self.CONVEYOR_X[i1] - self.CONVEYOR_X[i0]) + float(self.WHEEL_OFFSET_X)
+                ry = self.CONVEYOR_Y[i0] + p * (self.CONVEYOR_Y[i1] - self.CONVEYOR_Y[i0]) + float(self.WHEEL_OFFSET_Y)
                 rw = self.CONVEYOR_W[i0] + p * (self.CONVEYOR_W[i1] - self.CONVEYOR_W[i0])
                 rh = self.CONVEYOR_H[i0] + p * (self.CONVEYOR_H[i1] - self.CONVEYOR_H[i0])
                 hit_rect = QRect(sx + int(sw * rx), sy + int(sh * ry), int(sw * rw), int(sh * rh))
@@ -1156,13 +1190,125 @@ class CommonThemeLayout(BaseLayout):
             self._navigate_steps(1)
         event.accept()
 
+    def configure_animations(self):
+        """Hook declarativo para que cada layout invoque sus animaciones compartidas."""
+
+    def animate_flyer(
+        self,
+        delay_ms: int = 1500,
+        interval_ms: int = 16,
+        decay: float = 0.82,
+        target_x_ratio: float = 0.67,
+        target_y_ratio: float = 0.26,
+        target_w_ratio: float = 0.22 * 1.30,
+        target_h_ratio: float = 0.52 * 1.30,
+        slide_offset_ratio: float = 0.35,
+    ):
+        """Activa la animación compartida de flyer deslizante lateral."""
+        self._anim_flyer_enabled = True
+        self._flyer_delay_ms = max(0, int(delay_ms))
+        self._flyer_decay = float(decay)
+        self._flyer_target_x_ratio = float(target_x_ratio)
+        self._flyer_target_y_ratio = float(target_y_ratio)
+        self._flyer_target_w_ratio = float(target_w_ratio)
+        self._flyer_target_h_ratio = float(target_h_ratio)
+        self._flyer_slide_offset_ratio = float(slide_offset_ratio)
+        self._flyer_slide = 1.0
+        self._flyer_ready = False
+        self._current_flyer_pix = None
+        if not hasattr(self, "_flyer_delay_timer"):
+            self._flyer_delay_timer = QTimer(self)
+            self._flyer_delay_timer.setSingleShot(True)
+            self._flyer_delay_timer.timeout.connect(self._on_flyer_delay_timeout)
+        self._flyer_delay_timer.setInterval(self._flyer_delay_ms)
+        if not hasattr(self, "_flyer_anim_timer"):
+            self._flyer_anim_timer = QTimer(self)
+            self._flyer_anim_timer.timeout.connect(self._on_flyer_anim_tick)
+        self._flyer_anim_timer.setInterval(max(8, int(interval_ms)))
+
+    def _reset_flyer_state(self):
+        self._flyer_ready = False
+        self._flyer_slide = 1.0
+        self._current_flyer_pix = None
+        if hasattr(self, "_flyer_delay_timer"):
+            self._flyer_delay_timer.stop()
+        if hasattr(self, "_flyer_anim_timer") and self._flyer_anim_timer.isActive():
+            self._flyer_anim_timer.stop()
+
+    def _start_flyer_delay(self):
+        if getattr(self, "_anim_flyer_enabled", False) and hasattr(self, "_flyer_delay_timer"):
+            self._flyer_delay_timer.start(getattr(self, "_flyer_delay_ms", 1500))
+
+    def _on_flyer_delay_timeout(self):
+        if not self.games or not (0 <= self.selected_index < len(self.games)):
+            self._reset_flyer_state()
+            return
+        flyer_file = self.current_media.get("flyer") if self.current_media else None
+        loader = getattr(self, "_get_cached_art_pixmap", None)
+        pix = loader(flyer_file) if (flyer_file and callable(loader)) else (
+            self._load_pixmap(flyer_file) if flyer_file else None
+        )
+        self._current_flyer_pix = pix
+        if pix and not pix.isNull():
+            self._flyer_slide = 1.0
+            self._flyer_ready = True
+            self._flyer_anim_timer.start()
+            self.update()
+        else:
+            self._flyer_ready = False
+            self._current_flyer_pix = None
+
+    def _on_flyer_anim_tick(self):
+        if not getattr(self, "_flyer_ready", False) or getattr(self, "_current_flyer_pix", None) is None:
+            self._flyer_anim_timer.stop()
+            return
+        if self._flyer_slide > 0.005:
+            self._flyer_slide *= getattr(self, "_flyer_decay", 0.82)
+            if self._flyer_slide < 0.005:
+                self._flyer_slide = 0.0
+                self._flyer_anim_timer.stop()
+        else:
+            self._flyer_slide = 0.0
+            self._flyer_anim_timer.stop()
+        self.update()
+
+    def _draw_flyer(self, painter: QPainter, w: int, h: int):
+        if not getattr(self, "_flyer_ready", False):
+            return
+        pix = getattr(self, "_current_flyer_pix", None)
+        if not pix or pix.isNull():
+            return
+        target_w = int(w * getattr(self, "_flyer_target_w_ratio", 0.22 * 1.30))
+        target_h = int(h * getattr(self, "_flyer_target_h_ratio", 0.52 * 1.30))
+        target_x = int(w * getattr(self, "_flyer_target_x_ratio", 0.67)) + int(
+            getattr(self, "_flyer_slide", 0.0) * (w * getattr(self, "_flyer_slide_offset_ratio", 0.35))
+        )
+        target_y = int(h * getattr(self, "_flyer_target_y_ratio", 0.26))
+        if target_x >= w:
+            return
+        pw, ph = pix.width(), pix.height()
+        s = min(target_w / pw, target_h / ph) if pw > 0 and ph > 0 else 1.0
+        dw, dh = int(pw * s), int(ph * s)
+        ax = target_x + (target_w - dw) // 2
+        ay = target_y + (target_h - dh) // 2
+        painter.drawPixmap(QRect(ax, ay, dw, dh), pix)
+
+    def animate_pointer(self, interval_ms: int = 16, enabled: bool = True):
+        """Configura o desactiva el pulso del puntero de la ruleta."""
+        self._pointer_anim_interval = max(8, int(interval_ms))
+        self._pointer_anim_enabled = bool(enabled and self._pix_pointer)
+        if self._pointer_anim_enabled:
+            self._pointer_anim_timer.start(self._pointer_anim_interval)
+        else:
+            self._pointer_anim_timer.stop()
+
     def _pause_ambient_timers(self):
         if self._pointer_anim_timer.isActive():
             self._pointer_anim_timer.stop()
 
     def _resume_ambient_timers(self):
-        if self._pix_pointer and not self._pointer_anim_timer.isActive():
-            self._pointer_anim_timer.start(16)
+        if self._pointer_anim_enabled and self._pix_pointer and not self._pointer_anim_timer.isActive():
+            self._pointer_anim_timer.start(getattr(self, "_pointer_anim_interval", 16))
 
     def hideEvent(self, event):
         self._pause_ambient_timers()
@@ -1268,6 +1414,8 @@ class ConsoleThemeLayout(CommonThemeLayout):
     AVATAR_X = 0.0
     AVATAR_Y = 0.0
     AVATAR_Y_ADJUST = 0
+    CONSOLE_X = 0.0
+    CONSOLE_Y = 0.0
     CONSOLE_SCALE = 1.0
     LOGO_SCALE = 1.0
 
@@ -1294,14 +1442,23 @@ class ConsoleThemeLayout(CommonThemeLayout):
         self._pix_cartart_frame = self._load_pixmap(cart_path) if not self.IS_CD else self._pix_discart_frame
         self._pix_boxart_frame = self._load_pixmap(self._resolve_existing_path(self.BOXART_IMAGE))
 
+        # Animaciones compartidas (configuradas explícitamente por cada layout en configure_animations)
+        self._anim_avatar_enabled = False
+        self._anim_logo_enabled = False
+        self._anim_cart_enabled = False
+        self._anim_disc_enabled = False
+        self._anim_boxart_enabled = False
+
         # Avatar sinusoidal
         self._avatar_anim_time = 0.0
         self._avatar_offset_x = 0.0
         self._avatar_offset_y = 0.0
+        self._avatar_amp_x = 8.0
+        self._avatar_amp_y = 12.0
+        self._avatar_amp_y2 = 5.0
+        self._avatar_speed = 0.04
         self._avatar_bounce_timer = QTimer(self)
         self._avatar_bounce_timer.timeout.connect(self._on_avatar_bounce_tick)
-        if self._pix_avatar:
-            self._avatar_bounce_timer.start(20)
 
         # Métricas de cartucho / disco sincronizadas con `runtime_hook.py`
         geom = self._get_cart_rect()
@@ -1327,16 +1484,17 @@ class ConsoleThemeLayout(CommonThemeLayout):
         self._disc_anim_timer = self._cart_anim_timer
         self._disc_anim_elapsed = 0
         self._disc_anim_duration = self._cart_anim_duration
+        self._disc_spin_speed = float(self.CD_SPIN_SPEED)
+        self._disc_fade_on_enter = bool(self.DISC_FADE_ON_ENTER)
 
         self._cd_rotation_angle = 0.0
         self._cd_spin_timer = QTimer(self)
         self._cd_spin_timer.timeout.connect(self._on_cd_spin_tick)
-        if self.IS_CD:
-            self._cd_spin_timer.start(16)
 
         # Logo elástico
         self._logo_anim_elapsed = 0
         self._logo_anim_duration = 1200
+        self._logo_start_y_offset = -0.50
         self._logo_current_y_offset_ratio = 0.0
         self._logo_anim_timer = QTimer(self)
         self._logo_anim_timer.timeout.connect(self._on_logo_anim_tick)
@@ -1349,6 +1507,7 @@ class ConsoleThemeLayout(CommonThemeLayout):
         self._boxart_start_x_ratio = float(self.BOXART_START_X if self.BOXART_START_X is not None else self._boxart_end_x_ratio)
         self._boxart_end_y_ratio = float(self.BOXART_END_Y if self.BOXART_END_Y is not None else default_y)
         self._boxart_start_y_ratio = float(self.BOXART_START_Y if self.BOXART_START_Y is not None else self._boxart_end_y_ratio)
+        self._boxart_slide_offset_x = float(self.BOXART_SLIDE_OFFSET_X) if self.BOXART_SLIDE_OFFSET_X is not None else None
         self._boxart_current_x_ratio = self._boxart_end_x_ratio
         self._boxart_current_y_ratio = self._boxart_end_y_ratio
         self._boxart_current_x_offset_ratio = 0.0
@@ -1459,13 +1618,26 @@ class ConsoleThemeLayout(CommonThemeLayout):
         self._start_cart_animation()
         self._start_boxart_animation()
 
+        self._queue_video_playback(self._resolve_selected_video_path())
+
+    def _resolve_selected_video_path(self) -> str | None:
+        """Retorna la ruta de video snap o estática correspondiente al juego actual."""
         snap_video = self.current_media.get("snap")
-        video_to_play = None
         if snap_video and os.path.isfile(snap_video):
-            video_to_play = snap_video
-        elif self._static_video_path and os.path.isfile(self._static_video_path):
-            video_to_play = self._static_video_path
-        self._queue_video_playback(video_to_play)
+            return snap_video
+        if self._static_video_path and os.path.isfile(self._static_video_path):
+            return self._static_video_path
+        return None
+
+    def _restore_selected_video(self):
+        """Restaura el video del juego seleccionado sin re-disparar animaciones de entrada."""
+        if not self.games or not (0 <= self.selected_index < len(self.games)):
+            return
+        if not self.current_media:
+            self.current_media = resolve_game_media(self.games[self.selected_index])
+        self._ensure_player_initialized()
+        self._pending_video_path = self._resolve_selected_video_path()
+        self._play_debounced_video()
 
     def _load_pending_art(self):
         """Carga en RAM la carátula y cartucho/disco del juego activo."""
@@ -1505,7 +1677,136 @@ class ConsoleThemeLayout(CommonThemeLayout):
             self._current_cart_pixmap = None
             self._current_disc_pixmap = None
 
+    def configure_animations(self):
+        """Configuración por defecto si un layout no define `configure_animations()`."""
+        if self._pix_avatar:
+            self.animate_avatar()
+        if self._pix_logo:
+            self.animate_logo()
+        if self.IS_CD:
+            self.animate_disc(
+                duration_ms=int(self.CART_DURATION),
+                start_y=float(self.CART_START_Y if self.CART_START_Y is not None else 1.15),
+                end_y=self.DISC_END_Y if self.DISC_END_Y is not None else self.CART_END_Y,
+                spin_speed=float(self.CD_SPIN_SPEED),
+                fade_on_enter=bool(self.DISC_FADE_ON_ENTER),
+            )
+        else:
+            self.animate_cart(
+                duration_ms=int(self.CART_DURATION),
+                start_x=self.CART_START_X,
+                end_x=self.CART_END_X,
+                start_y=self.CART_START_Y if self.CART_START_Y is not None else -0.45,
+                end_y=self.CART_END_Y,
+            )
+        self.animate_boxart(
+            duration_ms=int(self.BOXART_DURATION),
+            start_x=self.BOXART_START_X,
+            end_x=self.BOXART_END_X,
+            start_y=self.BOXART_START_Y,
+            end_y=self.BOXART_END_Y,
+            slide_offset_x=self.BOXART_SLIDE_OFFSET_X,
+        )
+        if self._pix_pointer:
+            self.animate_pointer()
+
+    def animate_avatar(
+        self,
+        amp_x: float = 8.0,
+        amp_y: float = 12.0,
+        amp_y2: float = 5.0,
+        speed: float = 0.04,
+        interval_ms: int = 20,
+    ):
+        """Activa la animación sinusoidal flotante del avatar."""
+        self._avatar_amp_x = float(amp_x)
+        self._avatar_amp_y = float(amp_y)
+        self._avatar_amp_y2 = float(amp_y2)
+        self._avatar_speed = float(speed)
+        self._anim_avatar_enabled = True
+        if self._pix_avatar:
+            self._avatar_bounce_timer.start(max(8, int(interval_ms)))
+
+    def animate_logo(self, duration_ms: int = 1200, start_y_offset: float = -0.50):
+        """Activa la animación elástica de caída del logotipo al cargar la lista."""
+        self._logo_anim_duration = max(1, int(duration_ms))
+        self._logo_start_y_offset = float(start_y_offset)
+        self._anim_logo_enabled = True
+
+    def animate_cart(
+        self,
+        duration_ms: int = 700,
+        start_x: float | None = None,
+        end_x: float | None = None,
+        start_y: float | None = -0.45,
+        end_y: float | None = None,
+    ):
+        """Activa la animación de entrada del cartucho físico al seleccionar juego."""
+        geom = self._get_cart_rect()
+        self._cart_anim_duration = max(1, int(duration_ms))
+        self._disc_anim_duration = self._cart_anim_duration
+        self._cart_end_x_ratio = float(end_x if end_x is not None else (self.CART_END_X if self.CART_END_X is not None else geom[0]))
+        self._cart_start_x_ratio = float(start_x if start_x is not None else self._cart_end_x_ratio)
+        self._cart_end_y_ratio = float(end_y if end_y is not None else (self.CART_END_Y if self.CART_END_Y is not None else geom[1]))
+        self._cart_start_y_ratio = float(start_y if start_y is not None else -0.45)
+        self._cart_current_x_ratio = self._cart_end_x_ratio
+        self._cart_current_y_ratio = self._cart_end_y_ratio
+        self._anim_cart_enabled = True
+
+    def animate_disc(
+        self,
+        duration_ms: int = 700,
+        start_y: float = 1.15,
+        end_y: float | None = None,
+        spin_speed: float = 1.152,
+        fade_on_enter: bool = True,
+    ):
+        """Activa la animación de subida y giro continuo del disco."""
+        geom = self._get_cart_rect()
+        self._cart_anim_duration = max(1, int(duration_ms))
+        self._disc_anim_duration = self._cart_anim_duration
+        self._cart_end_x_ratio = float(self.CART_END_X if self.CART_END_X is not None else geom[0])
+        self._cart_start_x_ratio = self._cart_end_x_ratio
+        eff_end_y = end_y if end_y is not None else (self.DISC_END_Y if self.DISC_END_Y is not None else (self.CART_END_Y if self.CART_END_Y is not None else geom[1]))
+        self._cart_end_y_ratio = float(eff_end_y)
+        self._cart_start_y_ratio = float(start_y)
+        self._disc_end_x_ratio = self._cart_end_x_ratio
+        self._disc_end_y_ratio = self._cart_end_y_ratio
+        self._cart_current_x_ratio = self._cart_end_x_ratio
+        self._cart_current_y_ratio = self._cart_end_y_ratio
+        self._disc_current_y_ratio = self._cart_end_y_ratio
+        self._disc_spin_speed = float(spin_speed)
+        self._disc_fade_on_enter = bool(fade_on_enter)
+        self._anim_disc_enabled = True
+        self._cd_spin_timer.start(16)
+
+    def animate_boxart(
+        self,
+        duration_ms: int = 400,
+        start_x: float | None = None,
+        end_x: float | None = None,
+        start_y: float | None = None,
+        end_y: float | None = None,
+        slide_offset_x: float | None = None,
+    ):
+        """Activa la animación de entrada/deslizamiento de la carátula."""
+        default_y = self.BOXART_BOTTOM_Y if self.BOXART_ANCHOR == "bottom" else self.BOXART_Y
+        self._boxart_anim_duration = max(1, int(duration_ms))
+        self._boxart_end_x_ratio = float(end_x if end_x is not None else (self.BOXART_END_X if self.BOXART_END_X is not None else self.BOXART_X))
+        self._boxart_start_x_ratio = float(start_x if start_x is not None else self._boxart_end_x_ratio)
+        self._boxart_end_y_ratio = float(end_y if end_y is not None else (self.BOXART_END_Y if self.BOXART_END_Y is not None else default_y))
+        self._boxart_start_y_ratio = float(start_y if start_y is not None else self._boxart_end_y_ratio)
+        self._boxart_slide_offset_x = float(slide_offset_x) if slide_offset_x is not None else None
+        self._boxart_current_x_ratio = self._boxart_end_x_ratio
+        self._boxart_current_y_ratio = self._boxart_end_y_ratio
+        self._anim_boxart_enabled = True
+
     def _start_cart_animation(self):
+        if not (self._anim_cart_enabled or self._anim_disc_enabled):
+            self._cart_current_x_ratio = self._cart_end_x_ratio
+            self._cart_current_y_ratio = self._cart_end_y_ratio
+            self._disc_current_y_ratio = self._cart_end_y_ratio
+            return
         self._cart_anim_elapsed = 0
         self._disc_anim_elapsed = 0
         self._cart_current_x_ratio = self._cart_start_x_ratio
@@ -1532,15 +1833,17 @@ class ConsoleThemeLayout(CommonThemeLayout):
         self.update()
 
     def _on_cd_spin_tick(self):
-        self._cd_rotation_angle = (self._cd_rotation_angle + float(self.CD_SPIN_SPEED)) % 360.0
+        self._cd_rotation_angle = (self._cd_rotation_angle + getattr(self, "_disc_spin_speed", float(self.CD_SPIN_SPEED))) % 360.0
         if self.games and self._disc_current_y_ratio <= 1.05:
             self.update()
 
     def _start_logo_animation(self):
+        if not self._anim_logo_enabled or not self._pix_logo:
+            self._logo_current_y_offset_ratio = 0.0
+            return
         self._logo_anim_elapsed = 0
-        self._logo_current_y_offset_ratio = -0.50
-        if self._pix_logo:
-            self._logo_anim_timer.start(16)
+        self._logo_current_y_offset_ratio = getattr(self, "_logo_start_y_offset", -0.50)
+        self._logo_anim_timer.start(16)
 
     def _on_logo_anim_tick(self):
         self._logo_anim_elapsed += 16
@@ -1553,17 +1856,23 @@ class ConsoleThemeLayout(CommonThemeLayout):
             ease = 1.0
         else:
             ease = math.pow(2.0, -10.0 * t) * math.sin((t - s) * (2.0 * math.pi) / p) + 1.0
-        self._logo_current_y_offset_ratio = -0.50 * (1.0 - ease)
+        self._logo_current_y_offset_ratio = getattr(self, "_logo_start_y_offset", -0.50) * (1.0 - ease)
         if t >= 1.0:
             self._logo_anim_timer.stop()
             self._logo_current_y_offset_ratio = 0.0
         self.update()
 
     def _start_boxart_animation(self):
+        if not self._anim_boxart_enabled:
+            self._boxart_current_x_ratio = self._boxart_end_x_ratio
+            self._boxart_current_y_ratio = self._boxart_end_y_ratio
+            self._boxart_current_x_offset_ratio = 0.0
+            self._boxart_alpha = 1.0
+            return
         self._boxart_anim_elapsed = 0
         self._boxart_current_x_ratio = self._boxart_start_x_ratio
         self._boxart_current_y_ratio = self._boxart_start_y_ratio
-        self._boxart_current_x_offset_ratio = float(self.BOXART_SLIDE_OFFSET_X or 0.0)
+        self._boxart_current_x_offset_ratio = float(self._boxart_slide_offset_x or 0.0)
         self._boxart_alpha = 0.0
         self._boxart_anim_timer.start(16)
 
@@ -1577,8 +1886,8 @@ class ConsoleThemeLayout(CommonThemeLayout):
         self._boxart_current_y_ratio = (
             self._boxart_start_y_ratio + (self._boxart_end_y_ratio - self._boxart_start_y_ratio) * ease
         )
-        if self.BOXART_SLIDE_OFFSET_X is not None:
-            self._boxart_current_x_offset_ratio = float(self.BOXART_SLIDE_OFFSET_X) * (1.0 - ease)
+        if self._boxart_slide_offset_x is not None:
+            self._boxart_current_x_offset_ratio = float(self._boxart_slide_offset_x) * (1.0 - ease)
         else:
             self._boxart_current_x_offset_ratio = 0.0
         self._boxart_alpha = min(1.0, max(0.0, ease * 1.35))
@@ -1591,10 +1900,12 @@ class ConsoleThemeLayout(CommonThemeLayout):
         self.update()
 
     def _on_avatar_bounce_tick(self):
-        self._avatar_anim_time += 0.04
+        self._avatar_anim_time += getattr(self, "_avatar_speed", 0.04)
         t = self._avatar_anim_time
-        self._avatar_offset_x = math.sin(t * 0.9) * 8.0
-        self._avatar_offset_y = (math.sin(t * 1.8) * 12.0) + (math.cos(t * 0.45) * 5.0)
+        self._avatar_offset_x = math.sin(t * 0.9) * getattr(self, "_avatar_amp_x", 8.0)
+        self._avatar_offset_y = (math.sin(t * 1.8) * getattr(self, "_avatar_amp_y", 12.0)) + (
+            math.cos(t * 0.45) * getattr(self, "_avatar_amp_y2", 5.0)
+        )
         if self._pix_avatar:
             self.update()
 
@@ -1659,8 +1970,8 @@ class ConsoleThemeLayout(CommonThemeLayout):
         scale = float(self.CONSOLE_SCALE)
         cw = int(sr.width() * scale)
         ch = int(sr.height() * scale)
-        cx = sr.x()
-        cy = sr.y() + (sr.height() - ch)
+        cx = sr.x() + int(round(float(self.CONSOLE_X) * sr.width()))
+        cy = sr.y() + (sr.height() - ch) + int(round(float(self.CONSOLE_Y) * sr.height()))
         self._draw_cached_scaled(painter, cache_key, pix, cx, cy, cw, ch)
 
     def _layer_console(self, painter: QPainter, sr: QRect):

@@ -83,3 +83,10 @@ class ThemeLayout(ConsoleThemeLayout):
     BOTTOM_LETTER_SPACING = 1.5
     BOTTOM_TITLE_W_RATIO = 0.65
     BOTTOM_COUNTER_W_RATIO = 0.25
+
+    def configure_animations(self):
+        self.animate_avatar()
+        self.animate_logo()
+        self.animate_disc(end_y=0.6, spin_speed=1.2)
+        self.animate_boxart(slide_offset_x=-0.3)
+        self.animate_pointer()

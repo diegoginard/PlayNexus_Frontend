@@ -253,7 +253,8 @@ def render_native_layer(painter: QPainter, inst, elem_id: str, sr: QRect | None 
     # 2. Video Snap (CRT / TV / Fondo Main Menu)
     if eid == "video_snap":
         snap_rect = _get_native_snap_rect(inst)
-        painter.fillRect(snap_rect, QColor(0, 0, 0))
+        if getattr(inst, "DRAW_VIDEO_BACKDROP", True):
+            painter.fillRect(snap_rect, QColor(0, 0, 0))
         vid_img = getattr(inst, "_game_video_image", None) or getattr(inst, "_current_video_image", None)
         if vid_img and not vid_img.isNull():
             sh_preset, sh_target, _pt_preset, fx_perf = resolve_widget_effect_settings(inst)
@@ -2536,7 +2537,7 @@ def build_studio_gpu_scene(layout_widget, log_w: int, log_h: int) -> tuple[list[
             )
             art_fb = getattr(layout_widget, "_current_artwork_pixmap", None)
             is_fullscreen_art_menu = (not has_dedicated_snap) and bool(art_fb and not art_fb.isNull())
-            if not is_fullscreen_art_menu or has_vid_now:
+            if getattr(layout_widget, "DRAW_VIDEO_BACKDROP", True) and (not is_fullscreen_art_menu or has_vid_now):
                 commands.append(GpuQuadCommand(kind="solid", dst_ndc_pts=_quad(), opacity=layer_op, color=QColor(0, 0, 0)))
 
             def _snap_sub_norm(vw: int, vh: int) -> tuple[float, float, float, float]:

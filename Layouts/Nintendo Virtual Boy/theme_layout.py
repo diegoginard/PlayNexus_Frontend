@@ -78,3 +78,10 @@ class ThemeLayout(ConsoleThemeLayout):
     BOTTOM_COUNTER_X_RATIO = 0.72
     BOTTOM_COUNTER_W_RATIO = 0.24
     BOTTOM_COUNTER_PREFIX = ""
+
+    def configure_animations(self):
+        self.animate_avatar()
+        self.animate_logo()
+        self.animate_cart(end_y=0.54)
+        self.animate_boxart()
+        self.animate_pointer()

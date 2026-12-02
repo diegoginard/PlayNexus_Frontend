@@ -1,6 +1,6 @@
 """
 Diálogos del Pro Toolkit de Rom Manager:
-  - Auto-Trim de Wheels / Logos (Pillow o motor nativo Qt)
+  - Optimizador y Conversor de Imágenes (PNG / WebP / JPEG + normalización proporcional)
   - Normalizador de Videos Preview (ffmpeg opcional + selector portable)
   - Auditor 1G1R / Duplicados no destructivo
 """
@@ -37,11 +37,11 @@ from playnexus.services.rom_toolkit import (
     DEFAULT_1G1R_REGION_ORDER,
     DuplicateGroup,
     analyze_1g1r_duplicates,
-    auto_trim_folder,
     create_filtered_1g1r_list,
     detect_toolkit_capabilities,
     move_duplicate_roms_to_folder,
     normalize_video_file,
+    optimize_images_folder,
     remove_duplicates_from_list,
     save_ffmpeg_path,
     scan_video_candidates,
@@ -71,15 +71,20 @@ class _FlexibleMBSpinBox(QDoubleSpinBox):
         return super().valueFromText(text.replace(",", "."))
 
 
-class _AutoTrimWorker(QThread):
+class _ImageOptimizeWorker(QThread):
     progress = Signal(int, int, str, object)
     finished_summary = Signal(dict)
 
     def __init__(
         self,
         folder: str,
-        margin: int,
-        trim_mode: str,
+        target_format: str,
+        quality: int,
+        source_filter: str,
+        enable_resize: bool,
+        max_width: int,
+        max_height: int,
+        delete_original: bool,
         create_backup: bool,
         recursive: bool,
         dry_run: bool,
@@ -87,8 +92,13 @@ class _AutoTrimWorker(QThread):
     ):
         super().__init__(parent)
         self.folder = folder
-        self.margin = margin
-        self.trim_mode = trim_mode
+        self.target_format = target_format
+        self.quality = quality
+        self.source_filter = source_filter
+        self.enable_resize = enable_resize
+        self.max_width = max_width
+        self.max_height = max_height
+        self.delete_original = delete_original
         self.create_backup = create_backup
         self.recursive = recursive
         self.dry_run = dry_run
@@ -98,10 +108,15 @@ class _AutoTrimWorker(QThread):
         self._cancel.set()
 
     def run(self):
-        summary = auto_trim_folder(
+        summary = optimize_images_folder(
             self.folder,
-            margin=self.margin,
-            trim_mode=self.trim_mode,
+            target_format=self.target_format,
+            quality=self.quality,
+            source_filter=self.source_filter,
+            enable_resize=self.enable_resize,
+            max_width=self.max_width,
+            max_height=self.max_height,
+            delete_original=self.delete_original,
             create_backup=self.create_backup,
             recursive=self.recursive,
             dry_run=self.dry_run,
@@ -236,7 +251,7 @@ class RomToolkitDialog(QDialog):
         self.db = db
         self.list_row = dict(list_row or {})
         self.games = [dict(g) for g in (games or [])]
-        self._trim_worker: _AutoTrimWorker | None = None
+        self._img_opt_worker: _ImageOptimizeWorker | None = None
         self._video_scan_worker: _VideoScanWorker | None = None
         self._video_worker: _VideoNormalizeWorker | None = None
         self._video_row_by_path: dict[str, int] = {}
@@ -251,7 +266,7 @@ class RomToolkitDialog(QDialog):
         self._refresh_capabilities_banner()
 
     def _stop_all_workers(self):
-        for w in (self._trim_worker, self._video_scan_worker, self._video_worker):
+        for w in (self._img_opt_worker, self._video_scan_worker, self._video_worker):
             if w and w.isRunning():
                 w.request_cancel()
                 w.wait(2000)
@@ -292,7 +307,7 @@ class RomToolkitDialog(QDialog):
 
         # Pestañas
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_autotrim_tab(), tr("toolkit_dlg.tab_autotrim", "✂ Auto-Trim Wheels / Logos"))
+        self.tabs.addTab(self._build_optimize_images_tab(), tr("toolkit_dlg.tab_optimize_img", "🖼 Optimize Images"))
         self.tabs.addTab(self._build_video_tab(), tr("toolkit_dlg.tab_video", "🎞 Normalize Videos (ffmpeg)"))
         self.tabs.addTab(self._build_1g1r_tab(), tr("toolkit_dlg.tab_1g1r", "🧬 1G1R / Duplicates Auditor"))
         root.addWidget(self.tabs, 1)
@@ -373,20 +388,20 @@ class RomToolkitDialog(QDialog):
             )
 
     # ------------------------------------------------------------------
-    # TAB 1: AUTO-TRIM WHEELS / LOGOS
+    # TAB 1: OPTIMIZAR Y CONVERTIR IMÁGENES
     # ------------------------------------------------------------------
-    def _build_autotrim_tab(self) -> QWidget:
+    def _build_optimize_images_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setSpacing(10)
 
-        cfg_group = QGroupBox(tr("toolkit_dlg.trim_cfg_group", "Folder and Auto-Trim Parameters"))
+        cfg_group = QGroupBox(tr("toolkit_dlg.opt_cfg_group", "Folder, Format Conversion and Size Normalization"))
         form = QFormLayout(cfg_group)
         form.setSpacing(8)
 
         folder_row = QHBoxLayout()
-        self.trim_folder_combo = QComboBox()
-        self.trim_folder_combo.setEditable(True)
+        self.opt_folder_combo = QComboBox()
+        self.opt_folder_combo.setEditable(True)
         image_slots = [
             ("wheel_path", tr("toolkit_dlg.slot_wheels", "Wheels / Logos")),
             ("boxart_path", "Boxart"),
@@ -394,6 +409,8 @@ class RomToolkitDialog(QDialog):
             ("marquee_path", "Marquee"),
             ("flyer_path", "Flyer"),
             ("cabinet_path", "Cabinet"),
+            ("bezel_path", "Bezel"),
+            ("bezel_hud_path", "Bezel-Hud"),
             ("snap_path", "Snap"),
             ("title_path", "Title"),
             ("fanart_path", "Fanart"),
@@ -401,79 +418,139 @@ class RomToolkitDialog(QDialog):
         for key, label in image_slots:
             val = str(self.list_row.get(key) or "").strip()
             if val and Path(val).is_dir():
-                self.trim_folder_combo.addItem(f"{label}: {val}", val)
-        if self.trim_folder_combo.count() == 0:
-            self.trim_folder_combo.setEditText("")
-        btn_trim_browse = QPushButton(tr("toolkit_dlg.btn_browse", "Browse…"))
-        btn_trim_browse.clicked.connect(self._browse_trim_folder)
-        folder_row.addWidget(self.trim_folder_combo, 1)
-        folder_row.addWidget(btn_trim_browse)
-        form.addRow(tr("toolkit_dlg.trim_folder_label", "Image Folder:"), folder_row)
+                self.opt_folder_combo.addItem(f"{label}: {val}", val)
+        if self.opt_folder_combo.count() == 0:
+            self.opt_folder_combo.setEditText("")
+        btn_opt_browse = QPushButton(tr("toolkit_dlg.btn_browse", "Browse…"))
+        btn_opt_browse.clicked.connect(self._browse_opt_folder)
+        folder_row.addWidget(self.opt_folder_combo, 1)
+        folder_row.addWidget(btn_opt_browse)
+        form.addRow(tr("toolkit_dlg.opt_folder_label", "Image Folder:"), folder_row)
+
+        fmt_row = QHBoxLayout()
+        self.opt_format_combo = QComboBox()
+        self.opt_format_combo.addItem(
+            tr("toolkit_dlg.opt_fmt_webp_lossless", "WebP (Lossless — recommended with transparency)"), "webp_lossless"
+        )
+        self.opt_format_combo.addItem(
+            tr("toolkit_dlg.opt_fmt_webp_lossy", "WebP (Lossy — smaller file size)"), "webp_lossy"
+        )
+        self.opt_format_combo.addItem(
+            tr("toolkit_dlg.opt_fmt_jpeg", "JPEG (No transparency — black background)"), "jpeg"
+        )
+        self.opt_format_combo.addItem(
+            tr("toolkit_dlg.opt_fmt_keep", "Keep original format (resize only)"), "keep"
+        )
+        self.opt_format_combo.currentIndexChanged.connect(self._sync_opt_controls_state)
+
+        self.opt_filter_combo = QComboBox()
+        self.opt_filter_combo.addItem(tr("toolkit_dlg.opt_filter_all", "All images"), "all")
+        self.opt_filter_combo.addItem(tr("toolkit_dlg.opt_filter_diff", "Only different formats"), "diff_format")
+        self.opt_filter_combo.addItem(tr("toolkit_dlg.opt_filter_oversized", "Only if exceeding max size"), "oversized_only")
+        self.opt_filter_combo.addItem(tr("toolkit_dlg.opt_filter_png", "PNG files only"), "png_only")
+
+        self.opt_quality_lbl = QLabel(tr("toolkit_dlg.opt_quality_label", "Quality:"))
+        self.opt_quality_spin = QSpinBox()
+        self.opt_quality_spin.setRange(1, 100)
+        self.opt_quality_spin.setValue(90)
+        self.opt_quality_spin.setSuffix("%")
+
+        fmt_row.addWidget(self.opt_format_combo, 2)
+        fmt_row.addSpacing(8)
+        fmt_row.addWidget(QLabel(tr("toolkit_dlg.opt_apply_to_label", "Apply to:")))
+        fmt_row.addWidget(self.opt_filter_combo, 1)
+        fmt_row.addSpacing(8)
+        fmt_row.addWidget(self.opt_quality_lbl)
+        fmt_row.addWidget(self.opt_quality_spin)
+        form.addRow(tr("toolkit_dlg.opt_format_label", "Target Format:"), fmt_row)
+
+        resize_row = QHBoxLayout()
+        self.opt_resize_cb = QCheckBox(
+            tr("toolkit_dlg.opt_resize_cb", "Limit max size (keep aspect ratio)")
+        )
+        self.opt_resize_cb.toggled.connect(self._sync_opt_controls_state)
+
+        self.opt_preset_combo = QComboBox()
+        self.opt_preset_combo.addItem(tr("toolkit_dlg.opt_preset_custom", "Custom"), None)
+        self.opt_preset_combo.addItem(tr("toolkit_dlg.opt_preset_wheels", "Wheels / Logos (600 × 300)"), (600, 300))
+        self.opt_preset_combo.addItem(tr("toolkit_dlg.opt_preset_boxart", "Boxart / Cartart (800 × 800)"), (800, 800))
+        self.opt_preset_combo.addItem(tr("toolkit_dlg.opt_preset_fullhd", "Full HD / Bezels (1920 × 1080)"), (1920, 1080))
+        self.opt_preset_combo.currentIndexChanged.connect(self._on_opt_preset_changed)
+
+        self.opt_max_w_spin = QSpinBox()
+        self.opt_max_w_spin.setRange(0, 8000)
+        self.opt_max_w_spin.setValue(600)
+        self.opt_max_w_spin.setSpecialValueText(tr("toolkit_dlg.opt_no_limit", "No limit"))
+        self.opt_max_w_spin.setSuffix(" px")
+
+        self.opt_max_h_spin = QSpinBox()
+        self.opt_max_h_spin.setRange(0, 8000)
+        self.opt_max_h_spin.setValue(300)
+        self.opt_max_h_spin.setSpecialValueText(tr("toolkit_dlg.opt_no_limit", "No limit"))
+        self.opt_max_h_spin.setSuffix(" px")
+
+        resize_row.addWidget(self.opt_resize_cb)
+        resize_row.addSpacing(8)
+        resize_row.addWidget(self.opt_preset_combo)
+        resize_row.addSpacing(8)
+        resize_row.addWidget(QLabel(tr("toolkit_dlg.opt_max_w_label", "Max W:")))
+        resize_row.addWidget(self.opt_max_w_spin)
+        resize_row.addWidget(QLabel(tr("toolkit_dlg.opt_max_h_label", "Max H:")))
+        resize_row.addWidget(self.opt_max_h_spin)
+        resize_row.addStretch()
+        form.addRow(tr("toolkit_dlg.opt_resize_label", "Dimensions:"), resize_row)
 
         opts_row = QHBoxLayout()
-        self.trim_mode_combo = QComboBox()
-        self.trim_mode_combo.addItem(
-            tr("toolkit_dlg.trim_mode_auto", "Automatic (Alpha if transparent, else Black)"), "auto"
+        self.opt_recursive_cb = QCheckBox(tr("toolkit_dlg.include_subfolders", "Include subfolders"))
+        self.opt_backup_cb = QCheckBox(tr("toolkit_dlg.opt_backup_cb", "Keep backup (.bak)"))
+        self.opt_backup_cb.setChecked(True)
+        self.opt_delete_orig_cb = QCheckBox(
+            tr("toolkit_dlg.opt_delete_orig_cb", "Delete original file when format changes")
         )
-        self.trim_mode_combo.addItem(
-            tr("toolkit_dlg.trim_mode_alpha_only", "Transparent border only (Alpha)"), "alpha_only"
-        )
-        self.trim_mode_combo.addItem(
-            tr("toolkit_dlg.trim_mode_alpha_black", "Transparent + black borders"), "alpha_black"
-        )
-        self.trim_mode_combo.addItem(
-            tr("toolkit_dlg.trim_mode_black_only", "Black borders only"), "black_only"
-        )
+        self.opt_delete_orig_cb.setChecked(True)
 
-        self.trim_margin_spin = QSpinBox()
-        self.trim_margin_spin.setRange(0, 32)
-        self.trim_margin_spin.setValue(4)
-        self.trim_margin_spin.setSuffix(" px")
-
-        self.trim_recursive_cb = QCheckBox(tr("toolkit_dlg.include_subfolders", "Include subfolders"))
-        self.trim_backup_cb = QCheckBox(tr("toolkit_dlg.trim_backup_cb", "Keep backup (.bak)"))
-        self.trim_backup_cb.setChecked(True)
-
-        opts_row.addWidget(QLabel(tr("toolkit_dlg.trim_mode_label", "Mode:")))
-        opts_row.addWidget(self.trim_mode_combo, 1)
-        opts_row.addSpacing(10)
-        opts_row.addWidget(QLabel(tr("toolkit_dlg.trim_margin_label", "Margin:")))
-        opts_row.addWidget(self.trim_margin_spin)
-        opts_row.addSpacing(10)
-        opts_row.addWidget(self.trim_recursive_cb)
-        opts_row.addWidget(self.trim_backup_cb)
+        opts_row.addWidget(self.opt_recursive_cb)
+        opts_row.addSpacing(12)
+        opts_row.addWidget(self.opt_backup_cb)
+        opts_row.addSpacing(12)
+        opts_row.addWidget(self.opt_delete_orig_cb)
+        opts_row.addStretch()
         form.addRow(tr("toolkit_dlg.options_label", "Options:"), opts_row)
 
         lay.addWidget(cfg_group)
+        self._sync_opt_controls_state()
 
         actions_row = QHBoxLayout()
-        self.btn_trim_dry = QPushButton(tr("toolkit_dlg.btn_trim_dry", "🔍 Dry Run (Preview)"))
-        self.btn_trim_dry.clicked.connect(lambda: self._start_autotrim(dry_run=True))
-        self.btn_trim_run = QPushButton(tr("toolkit_dlg.btn_trim_run", "✂ Run Actual Auto-Trim"))
-        self.btn_trim_run.setStyleSheet("font-weight: 700;")
-        self.btn_trim_run.clicked.connect(lambda: self._start_autotrim(dry_run=False))
-        self.btn_trim_cancel = QPushButton(tr("toolkit_dlg.btn_cancel", "⏹ Cancel"))
-        self.btn_trim_cancel.setEnabled(False)
-        self.btn_trim_cancel.clicked.connect(self._cancel_autotrim)
+        self.btn_opt_dry = QPushButton(tr("toolkit_dlg.btn_opt_dry", "🔍 Preview (Dry Run)"))
+        self.btn_opt_dry.clicked.connect(lambda: self._start_optimize_images(dry_run=True))
+        self.btn_opt_run = QPushButton(tr("toolkit_dlg.btn_opt_run", "⚡ Optimize Images"))
+        self.btn_opt_run.setStyleSheet("font-weight: 700;")
+        self.btn_opt_run.clicked.connect(lambda: self._start_optimize_images(dry_run=False))
+        self.btn_opt_cancel = QPushButton(tr("toolkit_dlg.btn_cancel", "⏹ Cancel"))
+        self.btn_opt_cancel.setEnabled(False)
+        self.btn_opt_cancel.clicked.connect(self._cancel_optimize_images)
 
-        actions_row.addWidget(self.btn_trim_dry)
-        actions_row.addWidget(self.btn_trim_run)
-        actions_row.addWidget(self.btn_trim_cancel)
+        actions_row.addWidget(self.btn_opt_dry)
+        actions_row.addWidget(self.btn_opt_run)
+        actions_row.addWidget(self.btn_opt_cancel)
         actions_row.addStretch()
         lay.addLayout(actions_row)
 
-        self.trim_progress = QProgressBar()
-        self.trim_progress.setVisible(False)
-        lay.addWidget(self.trim_progress)
+        self.opt_progress = QProgressBar()
+        self.opt_progress.setVisible(False)
+        lay.addWidget(self.opt_progress)
 
-        self.trim_summary_lbl = QLabel(
-            tr("toolkit_dlg.trim_ready_summary", "Select a folder (e.g., Wheels) and run a dry run or actual trim.")
+        self.opt_summary_lbl = QLabel(
+            tr(
+                "toolkit_dlg.opt_ready_summary",
+                "Select a folder and choose format conversion (PNG → WebP / JPEG) or max resolution limits.",
+            )
         )
-        self.trim_summary_lbl.setStyleSheet("color: #93c5fd; font-weight: 600;")
-        lay.addWidget(self.trim_summary_lbl)
+        self.opt_summary_lbl.setStyleSheet("color: #93c5fd; font-weight: 600;")
+        lay.addWidget(self.opt_summary_lbl)
 
-        self.trim_table = QTableWidget(0, 4)
-        self.trim_table.setHorizontalHeaderLabels(
+        self.opt_table = QTableWidget(0, 4)
+        self.opt_table.setHorizontalHeaderLabels(
             [
                 tr("toolkit_dlg.col_file", "File"),
                 tr("toolkit_dlg.col_status", "Status"),
@@ -482,114 +559,191 @@ class RomToolkitDialog(QDialog):
             ]
         )
         configure_details_table(
-            self.trim_table,
-            col_widths=(260, 110, 160, 260),
+            self.opt_table,
+            col_widths=(260, 130, 170, 280),
         )
-        lay.addWidget(self.trim_table, 1)
+        lay.addWidget(self.opt_table, 1)
 
         return w
 
-    def _current_trim_folder(self) -> str:
-        idx = self.trim_folder_combo.currentIndex()
-        data = self.trim_folder_combo.itemData(idx)
-        txt = self.trim_folder_combo.currentText().strip()
-        if data and txt == self.trim_folder_combo.itemText(idx):
+    def _sync_opt_controls_state(self):
+        fmt = self.opt_format_combo.currentData()
+        needs_quality = fmt in ("webp_lossy", "jpeg")
+        self.opt_quality_lbl.setEnabled(needs_quality)
+        self.opt_quality_spin.setEnabled(needs_quality)
+        self.opt_delete_orig_cb.setEnabled(fmt != "keep")
+
+        diff_idx = self.opt_filter_combo.findData("diff_format")
+        if diff_idx >= 0:
+            model = self.opt_filter_combo.model()
+            if hasattr(model, "item"):
+                it = model.item(diff_idx)
+                if it is not None:
+                    it.setEnabled(fmt != "keep")
+            if fmt == "keep" and self.opt_filter_combo.currentData() == "diff_format":
+                self.opt_filter_combo.setCurrentIndex(0)
+
+        resize_on = self.opt_resize_cb.isChecked()
+        self.opt_preset_combo.setEnabled(True)
+        self.opt_max_w_spin.setEnabled(resize_on)
+        self.opt_max_h_spin.setEnabled(resize_on)
+
+        over_idx = self.opt_filter_combo.findData("oversized_only")
+        if over_idx >= 0:
+            model = self.opt_filter_combo.model()
+            if hasattr(model, "item"):
+                it = model.item(over_idx)
+                if it is not None:
+                    it.setEnabled(resize_on)
+            if not resize_on and self.opt_filter_combo.currentData() == "oversized_only":
+                self.opt_filter_combo.setCurrentIndex(0)
+
+    def _on_opt_preset_changed(self):
+        preset = self.opt_preset_combo.currentData()
+        if isinstance(preset, tuple) and len(preset) == 2:
+            self.opt_resize_cb.setChecked(True)
+            self.opt_max_w_spin.setValue(int(preset[0]))
+            self.opt_max_h_spin.setValue(int(preset[1]))
+            self._sync_opt_controls_state()
+
+    def _current_opt_folder(self) -> str:
+        idx = self.opt_folder_combo.currentIndex()
+        data = self.opt_folder_combo.itemData(idx)
+        txt = self.opt_folder_combo.currentText().strip()
+        if data and txt == self.opt_folder_combo.itemText(idx):
             return str(data)
         return txt
 
-    def _browse_trim_folder(self):
+    def _browse_opt_folder(self):
         d = QFileDialog.getExistingDirectory(
             self,
-            tr("toolkit_dlg.browse_trim_title", "Select Wheels / Logos Folder"),
-            self._current_trim_folder(),
+            tr("toolkit_dlg.browse_opt_title", "Select Image Folder"),
+            self._current_opt_folder(),
         )
         if d:
-            self.trim_folder_combo.setEditText(d)
+            self.opt_folder_combo.setEditText(d)
 
-    def _start_autotrim(self, dry_run: bool):
-        folder = self._current_trim_folder()
+    def _start_optimize_images(self, dry_run: bool):
+        folder = self._current_opt_folder()
         if not folder or not Path(folder).is_dir():
             QMessageBox.warning(
                 self,
                 tr("toolkit_dlg.invalid_folder_title", "Invalid Folder"),
-                tr("toolkit_dlg.trim_invalid_folder_msg", "Select an existing image folder."),
+                tr("toolkit_dlg.opt_invalid_folder_msg", "Select an existing image folder."),
             )
             return
-        if self._trim_worker and self._trim_worker.isRunning():
+        if self._img_opt_worker and self._img_opt_worker.isRunning():
             return
 
-        self.trim_table.setSortingEnabled(False)
-        self.trim_table.setRowCount(0)
-        self.trim_progress.setValue(0)
-        self.trim_progress.setVisible(True)
-        self.btn_trim_dry.setEnabled(False)
-        self.btn_trim_run.setEnabled(False)
-        self.btn_trim_cancel.setEnabled(True)
+        target_format = self.opt_format_combo.currentData()
+        enable_resize = self.opt_resize_cb.isChecked()
+        if target_format == "keep" and not enable_resize:
+            QMessageBox.information(
+                self,
+                tr("toolkit_dlg.opt_nothing_title", "Nothing to Optimize"),
+                tr(
+                    "toolkit_dlg.opt_nothing_msg",
+                    "Choose a target format to convert to or enable max size normalization.",
+                ),
+            )
+            return
 
-        self._trim_worker = _AutoTrimWorker(
+        self.opt_table.setSortingEnabled(False)
+        self.opt_table.setRowCount(0)
+        self.opt_progress.setValue(0)
+        self.opt_progress.setVisible(True)
+        self.btn_opt_dry.setEnabled(False)
+        self.btn_opt_run.setEnabled(False)
+        self.btn_opt_cancel.setEnabled(True)
+
+        self._img_opt_worker = _ImageOptimizeWorker(
             folder=folder,
-            margin=self.trim_margin_spin.value(),
-            trim_mode=self.trim_mode_combo.currentData(),
-            create_backup=self.trim_backup_cb.isChecked(),
-            recursive=self.trim_recursive_cb.isChecked(),
+            target_format=target_format,
+            quality=self.opt_quality_spin.value(),
+            source_filter=self.opt_filter_combo.currentData(),
+            enable_resize=enable_resize,
+            max_width=self.opt_max_w_spin.value(),
+            max_height=self.opt_max_h_spin.value(),
+            delete_original=self.opt_delete_orig_cb.isChecked(),
+            create_backup=self.opt_backup_cb.isChecked(),
+            recursive=self.opt_recursive_cb.isChecked(),
             dry_run=dry_run,
             parent=self,
         )
-        self._trim_worker.progress.connect(self._on_trim_progress)
-        self._trim_worker.finished_summary.connect(lambda s: self._on_trim_finished(s, dry_run))
-        self._trim_worker.start()
+        self._img_opt_worker.progress.connect(self._on_img_opt_progress)
+        self._img_opt_worker.finished_summary.connect(lambda s: self._on_img_opt_finished(s, dry_run))
+        self._img_opt_worker.start()
 
-    def _cancel_autotrim(self):
-        if self._trim_worker and self._trim_worker.isRunning():
-            self._trim_worker.request_cancel()
+    def _cancel_optimize_images(self):
+        if self._img_opt_worker and self._img_opt_worker.isRunning():
+            self._img_opt_worker.request_cancel()
 
-    def _on_trim_progress(self, done: int, total: int, fname: str, res):
-        self.trim_progress.setMaximum(max(1, total))
-        self.trim_progress.setValue(done)
-        if res.status in ("trimmed", "error"):
-            with paused_table_sorting(self.trim_table, disable_updates=False):
-                r = self.trim_table.rowCount()
-                self.trim_table.insertRow(r)
-                self.trim_table.setItem(r, 0, SortableTableWidgetItem(fname))
-                st_lbl = (
-                    tr("toolkit_dlg.trim_status_trimmed", "Trimmed")
-                    if res.status == "trimmed"
-                    else tr("toolkit_dlg.status_error", "Error")
-                )
-                self.trim_table.setItem(r, 1, SortableTableWidgetItem(st_lbl))
+    def _on_img_opt_progress(self, done: int, total: int, fname: str, res):
+        self.opt_progress.setMaximum(max(1, total))
+        self.opt_progress.setValue(done)
+        if res.status in ("optimized", "error"):
+            with paused_table_sorting(self.opt_table, disable_updates=False):
+                r = self.opt_table.rowCount()
+                self.opt_table.insertRow(r)
+                self.opt_table.setItem(r, 0, SortableTableWidgetItem(fname))
+                if res.status == "optimized":
+                    resized = res.orig_size != res.new_size
+                    converted = bool(res.new_ext and res.orig_ext and res.new_ext != res.orig_ext)
+                    if resized and converted:
+                        st_lbl = tr("toolkit_dlg.opt_status_both", "Resized + {ext}", ext=res.new_ext.lstrip(".").upper())
+                    elif converted:
+                        st_lbl = tr("toolkit_dlg.opt_status_converted", "→ {ext}", ext=res.new_ext.lstrip(".").upper())
+                    else:
+                        st_lbl = tr("toolkit_dlg.opt_status_resized", "Resized")
+                else:
+                    st_lbl = tr("toolkit_dlg.status_error", "Error")
+                self.opt_table.setItem(r, 1, SortableTableWidgetItem(st_lbl))
                 res_txt = f"{res.orig_size[0]}x{res.orig_size[1]} → {res.new_size[0]}x{res.new_size[1]}"
                 area_key = int(res.orig_size[0]) * int(res.orig_size[1])
-                self.trim_table.setItem(r, 2, SortableTableWidgetItem(res_txt, sort_key=area_key))
-                self.trim_table.setItem(r, 3, SortableTableWidgetItem(res.message))
+                self.opt_table.setItem(r, 2, SortableTableWidgetItem(res_txt, sort_key=area_key))
+                detail_txt = res.message
+                if res.status == "optimized" and res.bytes_after > 0 and res.bytes_before > 0:
+                    diff_kb = (res.bytes_before - res.bytes_after) / 1024.0
+                    sign = "-" if diff_kb >= 0 else "+"
+                    detail_txt = f"{res.message} ({sign}{abs(diff_kb):.1f} KB)"
+                self.opt_table.setItem(r, 3, SortableTableWidgetItem(detail_txt))
 
-    def _on_trim_finished(self, summary: dict, dry_run: bool):
-        self.trim_table.setSortingEnabled(True)
-        self.btn_trim_dry.setEnabled(True)
-        self.btn_trim_run.setEnabled(True)
-        self.btn_trim_cancel.setEnabled(False)
+    def _on_img_opt_finished(self, summary: dict, dry_run: bool):
+        self.opt_table.setSortingEnabled(True)
+        self.btn_opt_dry.setEnabled(True)
+        self.btn_opt_run.setEnabled(True)
+        self.btn_opt_cancel.setEnabled(False)
         mode_lbl = (
-            tr("toolkit_dlg.trim_mode_dry_done", "Dry Run")
+            tr("toolkit_dlg.opt_mode_dry_done", "Preview")
             if dry_run
-            else tr("toolkit_dlg.trim_mode_real_done", "Auto-Trim completed")
+            else tr("toolkit_dlg.opt_mode_real_done", "Optimization completed")
         )
-        kb_saved = summary.get("saved_bytes", 0) / 1024.0
+        saved_bytes = int(summary.get("saved_bytes", 0))
         extra = tr("toolkit_dlg.cancelled_suffix", " (cancelled)") if summary.get("cancelled") else ""
-        saved_txt = "" if dry_run else tr("toolkit_dlg.trim_saved_kb", " · {kb:.1f} KB saved", kb=kb_saved)
-        self.trim_summary_lbl.setText(
+        if dry_run:
+            saved_txt = ""
+        else:
+            kb_saved = saved_bytes / 1024.0
+            saved_txt = (
+                tr("toolkit_dlg.opt_saved_mb", " · {mb:.2f} MB saved", mb=kb_saved / 1024.0)
+                if abs(kb_saved) >= 1024.0
+                else tr("toolkit_dlg.opt_saved_kb", " · {kb:.1f} KB saved", kb=kb_saved)
+            )
+        self.opt_summary_lbl.setText(
             tr(
-                "toolkit_dlg.trim_finished_summary",
-                "{mode}{extra}: {processed} checked · {trimmed} trimmable/trimmed · "
+                "toolkit_dlg.opt_finished_summary",
+                "{mode}{extra}: {processed} checked · {optimized} optimized · "
                 "{skipped} unchanged · {errors} errors{saved}",
                 mode=mode_lbl,
                 extra=extra,
                 processed=summary.get("processed", 0),
-                trimmed=summary.get("trimmed", 0),
+                optimized=summary.get("optimized", 0),
                 skipped=summary.get("skipped", 0),
                 errors=summary.get("errors", 0),
                 saved=saved_txt,
             )
         )
-        if not dry_run and summary.get("trimmed", 0) > 0:
+        if not dry_run and summary.get("optimized", 0) > 0:
             self.media_mutated.emit()
 
     # ------------------------------------------------------------------

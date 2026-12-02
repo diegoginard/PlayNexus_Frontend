@@ -1,7 +1,7 @@
 """
 Pro Toolkit para Rom Manager de PlayNexus:
   1. Detección de capacidades opcionales (Pillow, ffmpeg/ffprobe, QtPdf).
-  2. Auto-Trim de Wheels / Logos (recorte automático de bordes transparentes o negros con margen).
+  2. Optimizador de Imágenes (conversor PNG/WebP/JPEG y normalización proporcional de resolución).
   3. Normalizador de Videos Preview a MP4 H.264/AAC ligero con ffmpeg (-movflags +faststart).
   4. Auditor 1G1R / Duplicados (agrupación por título canónico + disco + cloneof y prioridad regional).
 """
@@ -43,7 +43,7 @@ DEFAULT_1G1R_REGION_ORDER: tuple[str, ...] = (
     "Unknown",
 )
 
-TRIM_SUPPORTED_EXTS: tuple[str, ...] = (".png", ".webp", ".bmp", ".tga", ".jpg", ".jpeg")
+IMAGE_OPTIMIZE_EXTS: tuple[str, ...] = (".png", ".webp", ".bmp", ".tga", ".jpg", ".jpeg")
 VIDEO_NORMALIZE_EXTS: tuple[str, ...] = tuple(
     dict.fromkeys(
         list(VIDEO_EXTS)
@@ -244,247 +244,21 @@ def _subprocess_creation_flags() -> int:
 
 
 # ------------------------------------------------------------------
-# 2. AUTO-TRIM DE WHEELS / LOGOS
+# 2. OPTIMIZADOR Y CONVERSOR DE IMÁGENES (Pillow / Qt nativo)
 # ------------------------------------------------------------------
 @dataclass
-class TrimFileResult:
+class OptimizeImageResult:
     file_path: str
-    status: str  # "trimmed", "skipped_no_margin", "skipped_empty", "skipped_format", "error"
+    status: str  # "optimized", "skipped_unchanged", "skipped_filter", "skipped_format", "error"
+    output_path: str = ""
     orig_size: tuple[int, int] = (0, 0)
     new_size: tuple[int, int] = (0, 0)
+    orig_ext: str = ""
+    new_ext: str = ""
     bytes_before: int = 0
     bytes_after: int = 0
     backup_path: str = ""
     message: str = ""
-
-
-def _qimage_load_rgba(path: Path):
-    from PySide6.QtGui import QImage
-
-    img = QImage(str(path))
-    if img.isNull():
-        return None, False
-    had_alpha = bool(img.hasAlphaChannel())
-    if img.format() != QImage.Format.Format_RGBA8888:
-        img = img.convertToFormat(QImage.Format.Format_RGBA8888)
-    return img, had_alpha
-
-
-def _rgba_row_has_visible_alpha(alpha_plane: bytes, alpha_threshold: int) -> bool:
-    if not alpha_plane:
-        return False
-    if alpha_threshold <= 0:
-        return any(alpha_plane)
-    return max(alpha_plane) > alpha_threshold
-
-
-def _rgba_row_has_nonblack_pixel(
-    row_bytes: bytes,
-    width: int,
-    check_alpha: bool,
-    alpha_threshold: int,
-    black_threshold: int,
-) -> bool:
-    r_plane = row_bytes[0 : width * 4 : 4]
-    g_plane = row_bytes[1 : width * 4 : 4]
-    b_plane = row_bytes[2 : width * 4 : 4]
-    if not check_alpha:
-        return (
-            (max(r_plane) > black_threshold)
-            or (max(g_plane) > black_threshold)
-            or (max(b_plane) > black_threshold)
-        )
-    a_plane = row_bytes[3 : width * 4 : 4]
-    if max(a_plane) <= alpha_threshold:
-        return False
-    for x in range(width):
-        if a_plane[x] > alpha_threshold and (
-            r_plane[x] > black_threshold
-            or g_plane[x] > black_threshold
-            or b_plane[x] > black_threshold
-        ):
-            return True
-    return False
-
-
-def _detect_effective_trim_mode_qimage(
-    rgba_bytes: bytes,
-    w: int,
-    h: int,
-    bpl: int,
-    had_alpha: bool,
-    trim_mode: str,
-    alpha_threshold: int,
-) -> str:
-    if trim_mode in ("alpha_only", "alpha_black", "black_only"):
-        return trim_mode
-    # Modo "auto": usar transparencia solo si realmente existe borde/píxel transparente
-    if had_alpha and w > 0 and h > 0:
-        top_a = rgba_bytes[3 : w * 4 : 4]
-        bot_off = (h - 1) * bpl
-        bot_a = rgba_bytes[bot_off + 3 : bot_off + w * 4 : 4]
-        if min(top_a) <= alpha_threshold or min(bot_a) <= alpha_threshold:
-            return "alpha_only"
-        # Revisar bordes izquierdo y derecho
-        for y in range(h):
-            off = y * bpl
-            if rgba_bytes[off + 3] <= alpha_threshold or rgba_bytes[off + (w - 1) * 4 + 3] <= alpha_threshold:
-                return "alpha_only"
-    return "black_only"
-
-
-def _compute_bbox_from_qimage(
-    img,
-    had_alpha: bool,
-    trim_mode: str = "auto",
-    alpha_threshold: int = 4,
-    black_threshold: int = 8,
-) -> tuple[tuple[int, int, int, int] | None, str]:
-    w = img.width()
-    h = img.height()
-    if w <= 0 or h <= 0:
-        return None, "empty"
-
-    bpl = img.bytesPerLine()
-    raw = bytes(img.constBits())
-    eff_mode = _detect_effective_trim_mode_qimage(raw, w, h, bpl, had_alpha, trim_mode, alpha_threshold)
-
-    if eff_mode == "alpha_only" and not had_alpha:
-        return (0, 0, w - 1, h - 1), eff_mode
-
-    top = -1
-    bottom = -1
-    left = w
-    right = -1
-    row_span = w * 4
-
-    if eff_mode == "alpha_only":
-        for y in range(h):
-            off = y * bpl
-            a_plane = raw[off + 3 : off + row_span : 4]
-            if not _rgba_row_has_visible_alpha(a_plane, alpha_threshold):
-                continue
-            if top < 0:
-                top = y
-            bottom = y
-            if left > 0 and max(a_plane[:left]) > alpha_threshold:
-                for x in range(left):
-                    if a_plane[x] > alpha_threshold:
-                        left = x
-                        break
-            if right < w - 1 and max(a_plane[right + 1 :]) > alpha_threshold:
-                for x in range(w - 1, right, -1):
-                    if a_plane[x] > alpha_threshold:
-                        right = x
-                        break
-    else:
-        check_alpha = (eff_mode == "alpha_black") and had_alpha
-        for y in range(h):
-            off = y * bpl
-            row = raw[off : off + row_span]
-            if not _rgba_row_has_nonblack_pixel(row, w, check_alpha, alpha_threshold, black_threshold):
-                continue
-            if top < 0:
-                top = y
-            bottom = y
-            for x in range(left):
-                px = x * 4
-                a_ok = (not check_alpha) or (row[px + 3] > alpha_threshold)
-                if a_ok and (row[px] > black_threshold or row[px + 1] > black_threshold or row[px + 2] > black_threshold):
-                    left = x
-                    break
-            for x in range(w - 1, right, -1):
-                px = x * 4
-                a_ok = (not check_alpha) or (row[px + 3] > alpha_threshold)
-                if a_ok and (row[px] > black_threshold or row[px + 1] > black_threshold or row[px + 2] > black_threshold):
-                    right = x
-                    break
-
-    if top < 0 or bottom < top or right < left:
-        return None, eff_mode
-    return (left, top, right, bottom), eff_mode
-
-
-def _compute_bbox_with_pillow(
-    pil_img,
-    trim_mode: str = "auto",
-    alpha_threshold: int = 4,
-    black_threshold: int = 8,
-) -> tuple[tuple[int, int, int, int] | None, str]:
-    rgba = pil_img.convert("RGBA")
-    w, h = rgba.size
-    had_alpha = "A" in pil_img.getbands()
-    eff_mode = trim_mode
-
-    if eff_mode == "auto":
-        if had_alpha:
-            a_band = rgba.getchannel("A")
-            a_ext = a_band.getextrema()
-            eff_mode = "alpha_only" if (a_ext and a_ext[0] <= alpha_threshold) else "black_only"
-        else:
-            eff_mode = "black_only"
-
-    if eff_mode == "alpha_only":
-        if not had_alpha:
-            return (0, 0, w - 1, h - 1), eff_mode
-        mask = rgba.getchannel("A").point(lambda a: 255 if a > alpha_threshold else 0)
-        bbox = mask.getbbox()
-        if not bbox:
-            return None, eff_mode
-        return (bbox[0], bbox[1], bbox[2] - 1, bbox[3] - 1), eff_mode
-
-    # alpha_black o black_only
-    r, g, b, a = rgba.split()
-    if black_threshold > 0:
-        r = r.point(lambda v: 255 if v > black_threshold else 0)
-        g = g.point(lambda v: 255 if v > black_threshold else 0)
-        b = b.point(lambda v: 255 if v > black_threshold else 0)
-    ImageChops = importlib.import_module("PIL.ImageChops")
-
-    rgb_mask = ImageChops.lighter(ImageChops.lighter(r, g), b)
-    if eff_mode == "alpha_black" and had_alpha:
-        a_mask = a.point(lambda v: 255 if v > alpha_threshold else 0)
-        rgb_mask = ImageChops.darker(rgb_mask, a_mask)
-    bbox = rgb_mask.getbbox()
-    if not bbox:
-        return None, eff_mode
-    return (bbox[0], bbox[1], bbox[2] - 1, bbox[3] - 1), eff_mode
-
-
-def compute_trim_bbox_for_image(
-    image_path: str | Path,
-    trim_mode: str = "auto",
-    alpha_threshold: int = 4,
-    black_threshold: int = 8,
-    margin: int = 4,
-) -> tuple[tuple[int, int, int, int] | None, tuple[int, int], str]:
-    """
-    Calcula la caja de recorte `(x0, y0, x1_exclusive, y1_exclusive)` más el margen indicado.
-    Retorna `(crop_box_or_None, (width, height), effective_mode)`.
-    """
-    p = Path(image_path)
-    if is_pillow_available():
-        Image = importlib.import_module("PIL.Image")
-        with Image.open(p) as im:
-            im.load()
-            w, h = im.size
-            bbox, eff_mode = _compute_bbox_with_pillow(im, trim_mode, alpha_threshold, black_threshold)
-    else:
-        qimg, had_alpha = _qimage_load_rgba(p)
-        if qimg is None:
-            raise ValueError(tr("svc.toolkit.err_read_image", "Could not read image: {path}", path=p))
-        w, h = qimg.width(), qimg.height()
-        bbox, eff_mode = _compute_bbox_from_qimage(qimg, had_alpha, trim_mode, alpha_threshold, black_threshold)
-
-    if bbox is None:
-        return None, (w, h), eff_mode
-
-    m = max(0, int(margin))
-    x0 = max(0, bbox[0] - m)
-    y0 = max(0, bbox[1] - m)
-    x1 = min(w, bbox[2] + 1 + m)
-    y1 = min(h, bbox[3] + 1 + m)
-    return (x0, y0, x1, y1), (w, h), eff_mode
 
 
 def _ensure_backup_file(src: Path) -> str:
@@ -494,187 +268,315 @@ def _ensure_backup_file(src: Path) -> str:
     return str(bak)
 
 
-def auto_trim_image_file(
+def _compute_proportional_size(w: int, h: int, max_width: int, max_height: int) -> tuple[int, int]:
+    """Calcula las nuevas dimensiones sin superar max_width/max_height y manteniendo relación de aspecto."""
+    if w <= 0 or h <= 0:
+        return (w, h)
+    scale_w = (max_width / w) if (max_width > 0 and w > max_width) else 1.0
+    scale_h = (max_height / h) if (max_height > 0 and h > max_height) else 1.0
+    scale = min(scale_w, scale_h)
+    if scale >= 1.0:
+        return (w, h)
+    return (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
+
+
+def _resolve_target_ext_and_fmt(src_ext: str, target_format: str) -> tuple[str, str]:
+    """Resuelve la extensión destino y el nombre de formato para Pillow/Qt."""
+    if target_format in ("webp_lossless", "webp_lossy"):
+        return ".webp", "WEBP"
+    if target_format == "jpeg":
+        return ".jpg", "JPEG"
+    fmt_map = {
+        ".png": "PNG",
+        ".webp": "WEBP",
+        ".jpg": "JPEG",
+        ".jpeg": "JPEG",
+        ".bmp": "BMP",
+        ".tga": "PNG",
+    }
+    if src_ext == ".tga" and not is_pillow_available():
+        return ".png", "PNG"
+    return src_ext, fmt_map.get(src_ext, "PNG")
+
+
+def _probe_image_dimensions(path: Path) -> tuple[int, int]:
+    """Obtiene (width, height) rápidamente leyendo la cabecera de la imagen."""
+    if is_pillow_available():
+        Image = importlib.import_module("PIL.Image")
+        with Image.open(path) as im:
+            return int(im.size[0]), int(im.size[1])
+    from PySide6.QtGui import QImage, QImageReader
+
+    reader = QImageReader(str(path))
+    sz = reader.size()
+    if sz.isValid() and sz.width() > 0 and sz.height() > 0:
+        return int(sz.width()), int(sz.height())
+    qimg = QImage(str(path))
+    if qimg.isNull():
+        raise ValueError(tr("svc.toolkit.err_read_image", "Could not read image: {path}", path=path))
+    return int(qimg.width()), int(qimg.height())
+
+
+def _is_already_target_format(src_ext: str, target_ext: str) -> bool:
+    if src_ext == target_ext:
+        return True
+    return {src_ext, target_ext} == {".jpg", ".jpeg"}
+
+
+def optimize_image_file(
     image_path: str | Path,
-    margin: int = 4,
-    trim_mode: str = "auto",
-    alpha_threshold: int = 4,
-    black_threshold: int = 8,
-    min_shrink_px: int = 2,
+    target_format: str = "keep",  # "keep" | "webp_lossless" | "webp_lossy" | "jpeg"
+    quality: int = 90,
+    source_filter: str = "all",   # "all" | "png_only" | "diff_format" | "oversized_only"
+    enable_resize: bool = False,
+    max_width: int = 600,
+    max_height: int = 300,
+    delete_original: bool = True,
     create_backup: bool = True,
     dry_run: bool = False,
-) -> TrimFileResult:
+) -> OptimizeImageResult:
     """
-    Recorta bordes sobrantes de una imagen de Wheel/Logo conservando un margen uniforme.
-    Usa Pillow si está instalado o cae de forma transparente en `PySide6.QtGui.QImage`.
+    Convierte el formato (PNG/WebP/JPEG) y/o normaliza la resolución máxima de una imagen
+    manteniendo su relación de aspecto.
     """
     p = Path(image_path)
     ext = p.suffix.lower()
-    if ext not in TRIM_SUPPORTED_EXTS:
-        return TrimFileResult(str(p), "skipped_format", message=tr("svc.toolkit.trim_unsupported_fmt", "Unsupported format ({ext})", ext=ext))
+    if ext not in IMAGE_OPTIMIZE_EXTS:
+        return OptimizeImageResult(
+            str(p),
+            "skipped_format",
+            orig_ext=ext,
+            message=tr("svc.toolkit.opt_unsupported_fmt", "Unsupported format ({ext})", ext=ext),
+        )
     if not p.is_file():
-        return TrimFileResult(str(p), "error", message=tr("svc.toolkit.trim_missing_file", "File does not exist"))
+        return OptimizeImageResult(
+            str(p),
+            "error",
+            orig_ext=ext,
+            message=tr("svc.toolkit.opt_missing_file", "File does not exist"),
+        )
 
     bytes_before = int(p.stat().st_size)
+    if source_filter == "png_only" and ext != ".png":
+        return OptimizeImageResult(
+            str(p),
+            "skipped_filter",
+            orig_ext=ext,
+            bytes_before=bytes_before,
+            message=tr("svc.toolkit.opt_skipped_filter", "Skipped by filter (only PNG)"),
+        )
+
     try:
-        crop_box, (w, h), eff_mode = compute_trim_bbox_for_image(
-            p,
-            trim_mode=trim_mode,
-            alpha_threshold=alpha_threshold,
-            black_threshold=black_threshold,
-            margin=margin,
-        )
+        w, h = _probe_image_dimensions(p)
     except Exception as exc:
-        return TrimFileResult(str(p), "error", bytes_before=bytes_before, message=str(exc))
-
-    if crop_box is None:
-        return TrimFileResult(
+        return OptimizeImageResult(
             str(p),
-            "skipped_empty",
-            orig_size=(w, h),
-            new_size=(w, h),
+            "error",
+            orig_ext=ext,
             bytes_before=bytes_before,
-            bytes_after=bytes_before,
-            message=tr("svc.toolkit.trim_empty_image", "Image is completely empty/transparent; skipped for safety"),
+            message=str(exc),
         )
 
-    x0, y0, x1, y1 = crop_box
-    new_w = max(1, x1 - x0)
-    new_h = max(1, y1 - y0)
-    shrink_total = (w - new_w) + (h - new_h)
-    if shrink_total < max(1, int(min_shrink_px)):
-        return TrimFileResult(
+    new_w, new_h = _compute_proportional_size(w, h, int(max_width), int(max_height)) if enable_resize else (w, h)
+    needs_resize = (new_w, new_h) != (w, h)
+
+    target_ext, target_fmt = _resolve_target_ext_and_fmt(ext, target_format)
+    same_format = _is_already_target_format(ext, target_ext)
+    needs_convert = (target_format != "keep") and (not same_format)
+
+    if source_filter == "oversized_only" and not needs_resize:
+        return OptimizeImageResult(
             str(p),
-            "skipped_no_margin",
+            "skipped_filter",
             orig_size=(w, h),
             new_size=(w, h),
+            orig_ext=ext,
+            new_ext=ext,
             bytes_before=bytes_before,
             bytes_after=bytes_before,
-            message=tr("svc.toolkit.trim_no_margin", "No significant trimmable margin ({mode})", mode=eff_mode),
+            message=tr("svc.toolkit.opt_skipped_within_size", "Within max size limit (skipped by filter)"),
         )
 
+    if source_filter == "diff_format" and target_format != "keep" and same_format and not needs_resize:
+        return OptimizeImageResult(
+            str(p),
+            "skipped_filter",
+            orig_size=(w, h),
+            new_size=(w, h),
+            orig_ext=ext,
+            new_ext=ext,
+            bytes_before=bytes_before,
+            bytes_after=bytes_before,
+            message=tr("svc.toolkit.opt_skipped_same_fmt", "Already in target format (skipped by filter)"),
+        )
+
+    if not needs_resize and not needs_convert:
+        return OptimizeImageResult(
+            str(p),
+            "skipped_unchanged",
+            output_path=str(p),
+            orig_size=(w, h),
+            new_size=(w, h),
+            orig_ext=ext,
+            new_ext=ext,
+            bytes_before=bytes_before,
+            bytes_after=bytes_before,
+            message=tr("svc.toolkit.opt_unchanged", "Already meets target size and format"),
+        )
+
+    action_parts: list[str] = []
+    if needs_resize:
+        action_parts.append(f"{w}x{h} -> {new_w}x{new_h}")
+    if needs_convert:
+        action_parts.append(f"{ext.lstrip('.').upper()} -> {target_ext.lstrip('.').upper()}")
+    detail_tag = " · ".join(action_parts)
+
+    dest_path = p.with_suffix(target_ext) if target_ext != ext else p
     if dry_run:
-        return TrimFileResult(
+        return OptimizeImageResult(
             str(p),
-            "trimmed",
+            "optimized",
+            output_path=str(dest_path),
             orig_size=(w, h),
             new_size=(new_w, new_h),
+            orig_ext=ext,
+            new_ext=target_ext,
             bytes_before=bytes_before,
             bytes_after=bytes_before,
-            message=tr(
-                "svc.toolkit.trim_dry_run",
-                "Dry run ({mode}): {w}x{h} -> {new_w}x{new_h}",
-                mode=eff_mode,
-                w=w,
-                h=h,
-                new_w=new_w,
-                new_h=new_h,
-            ),
+            message=tr("svc.toolkit.opt_dry_run", "Preview: {detail}", detail=detail_tag),
         )
 
     bak_path = ""
     if create_backup:
         bak_path = _ensure_backup_file(p)
+        if dest_path != p and dest_path.exists():
+            _ensure_backup_file(dest_path)
 
-    tmp_path = p.with_name(f"{p.stem}.__trim_tmp__{p.suffix}")
+    q_val = max(1, min(100, int(quality)))
+    tmp_path = dest_path.with_name(f"{dest_path.stem}.__opt_tmp__{target_ext}")
     try:
         if is_pillow_available():
             Image = importlib.import_module("PIL.Image")
             with Image.open(p) as im:
-                cropped = im.crop((x0, y0, x1, y1))
+                im.load()
+                out_im = im
+                if needs_resize:
+                    resampling = getattr(Image, "Resampling", Image).LANCZOS
+                    out_im = out_im.resize((new_w, new_h), resampling)
                 save_kwargs: dict[str, Any] = {}
-                if ext == ".webp":
-                    save_kwargs = {"lossless": True, "quality": 95} if cropped.mode in ("RGBA", "LA", "P") else {"quality": 92}
-                elif ext in (".jpg", ".jpeg"):
-                    if cropped.mode != "RGB":
-                        cropped = cropped.convert("RGB")
-                    save_kwargs = {"quality": 92, "optimize": True}
-                elif ext == ".png":
+                if target_fmt == "WEBP":
+                    if target_format == "webp_lossless":
+                        save_kwargs = {"lossless": True, "quality": 100}
+                    else:
+                        save_kwargs = {"lossless": False, "quality": q_val}
+                elif target_fmt == "JPEG":
+                    if out_im.mode in ("RGBA", "LA") or (out_im.mode == "P" and "transparency" in out_im.info):
+                        rgba = out_im.convert("RGBA")
+                        bg = Image.new("RGB", rgba.size, (0, 0, 0))
+                        bg.paste(rgba, mask=rgba.getchannel("A"))
+                        out_im = bg
+                    elif out_im.mode != "RGB":
+                        out_im = out_im.convert("RGB")
+                    save_kwargs = {"quality": q_val, "optimize": True}
+                elif target_fmt == "PNG":
                     save_kwargs = {"optimize": True}
-                cropped.save(tmp_path, **save_kwargs)
+                out_im.save(tmp_path, format=target_fmt, **save_kwargs)
         else:
-            from PySide6.QtGui import QImage
+            from PySide6.QtCore import Qt
+            from PySide6.QtGui import QColor, QImage, QPainter
+
             qimg = QImage(str(p))
             if qimg.isNull():
-                raise ValueError(tr("svc.toolkit.trim_qimage_reload_err", "QImage could not reload the file"))
-            cropped_q = qimg.copy(x0, y0, new_w, new_h)
-            fmt_map = {
-                ".png": "PNG",
-                ".webp": "WEBP",
-                ".jpg": "JPEG",
-                ".jpeg": "JPEG",
-                ".bmp": "BMP",
-            }
-            fmt = fmt_map.get(ext, "PNG")
-            quality = 92 if ext in (".webp", ".jpg", ".jpeg") else -1
-            if not cropped_q.save(str(tmp_path), fmt, quality):
-                raise IOError(tr("svc.toolkit.trim_save_err", "Error saving cropped image ({fmt})", fmt=fmt))
+                raise ValueError(tr("svc.toolkit.opt_qimage_reload_err", "QImage could not reload the file"))
+            if needs_resize:
+                qimg = qimg.scaled(new_w, new_h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            if target_fmt == "JPEG":
+                if qimg.hasAlphaChannel():
+                    flat = QImage(qimg.size(), QImage.Format.Format_RGB888)
+                    flat.fill(QColor(0, 0, 0))
+                    painter = QPainter(flat)
+                    painter.drawImage(0, 0, qimg)
+                    painter.end()
+                    qimg = flat
+                elif qimg.format() != QImage.Format.Format_RGB888:
+                    qimg = qimg.convertToFormat(QImage.Format.Format_RGB888)
+            if target_fmt == "WEBP":
+                qt_quality = 100 if target_format == "webp_lossless" else min(99, q_val)
+            elif target_fmt == "JPEG":
+                qt_quality = q_val
+            else:
+                qt_quality = -1
+            if not qimg.save(str(tmp_path), target_fmt, qt_quality):
+                raise IOError(tr("svc.toolkit.opt_save_err", "Error saving optimized image ({fmt})", fmt=target_fmt))
 
-        os.replace(tmp_path, p)
-        bytes_after = int(p.stat().st_size)
-        return TrimFileResult(
+        os.replace(tmp_path, dest_path)
+        if dest_path != p and delete_original:
+            try:
+                _unlink_with_retry(p)
+            except OSError:
+                pass
+        bytes_after = int(dest_path.stat().st_size)
+        return OptimizeImageResult(
             str(p),
-            "trimmed",
+            "optimized",
+            output_path=str(dest_path),
             orig_size=(w, h),
             new_size=(new_w, new_h),
+            orig_ext=ext,
+            new_ext=target_ext,
             bytes_before=bytes_before,
             bytes_after=bytes_after,
             backup_path=bak_path,
-            message=tr(
-                "svc.toolkit.trim_done",
-                "Cropped ({mode}): {w}x{h} -> {new_w}x{new_h}",
-                mode=eff_mode,
-                w=w,
-                h=h,
-                new_w=new_w,
-                new_h=new_h,
-            ),
+            message=tr("svc.toolkit.opt_done", "Optimized: {detail}", detail=detail_tag),
         )
     except Exception as exc:
         if tmp_path.exists():
             _unlink_with_retry(tmp_path)
-        return TrimFileResult(
+        return OptimizeImageResult(
             str(p),
             "error",
             orig_size=(w, h),
+            orig_ext=ext,
             bytes_before=bytes_before,
             backup_path=bak_path,
             message=str(exc),
         )
 
 
-def auto_trim_folder(
+def optimize_images_folder(
     folder: str | Path,
-    margin: int = 4,
-    trim_mode: str = "auto",
-    alpha_threshold: int = 4,
-    black_threshold: int = 8,
-    min_shrink_px: int = 2,
+    target_format: str = "keep",
+    quality: int = 90,
+    source_filter: str = "all",
+    enable_resize: bool = False,
+    max_width: int = 600,
+    max_height: int = 300,
+    delete_original: bool = True,
     create_backup: bool = True,
     recursive: bool = False,
     dry_run: bool = False,
-    progress_callback: Callable[[int, int, str, TrimFileResult], None] | None = None,
+    progress_callback: Callable[[int, int, str, OptimizeImageResult], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Ejecuta Auto-Trim sobre todas las imágenes válidas dentro de una carpeta de Wheels/Logos."""
+    """Convierte formato y/o normaliza resolución de todas las imágenes válidas de una carpeta."""
     root = Path(folder)
     if not root.is_dir():
-        return {"total": 0, "trimmed": 0, "skipped": 0, "errors": 1, "saved_bytes": 0, "results": [], "cancelled": False}
+        return {"total": 0, "processed": 0, "optimized": 0, "skipped": 0, "errors": 1, "saved_bytes": 0, "results": [], "cancelled": False}
 
     files: list[Path] = []
     if recursive:
         for dp, _, fns in os.walk(root):
             for fn in fns:
                 p = Path(dp) / fn
-                if p.suffix.lower() in TRIM_SUPPORTED_EXTS and not p.name.endswith(".bak") and ".__trim_tmp__" not in p.name:
+                if p.suffix.lower() in IMAGE_OPTIMIZE_EXTS and not p.name.endswith(".bak") and ".__opt_tmp__" not in p.name:
                     files.append(p)
     else:
         for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
-            if p.is_file() and p.suffix.lower() in TRIM_SUPPORTED_EXTS and ".__trim_tmp__" not in p.name:
+            if p.is_file() and p.suffix.lower() in IMAGE_OPTIMIZE_EXTS and ".__opt_tmp__" not in p.name:
                 files.append(p)
 
-    results: list[TrimFileResult] = []
-    trimmed = 0
+    results: list[OptimizeImageResult] = []
+    optimized = 0
     skipped = 0
     errors = 0
     saved_bytes = 0
@@ -685,21 +587,23 @@ def auto_trim_folder(
         if cancel_check and cancel_check():
             cancelled = True
             break
-        res = auto_trim_image_file(
+        res = optimize_image_file(
             fpath,
-            margin=margin,
-            trim_mode=trim_mode,
-            alpha_threshold=alpha_threshold,
-            black_threshold=black_threshold,
-            min_shrink_px=min_shrink_px,
+            target_format=target_format,
+            quality=quality,
+            source_filter=source_filter,
+            enable_resize=enable_resize,
+            max_width=max_width,
+            max_height=max_height,
+            delete_original=delete_original,
             create_backup=create_backup,
             dry_run=dry_run,
         )
         results.append(res)
-        if res.status == "trimmed":
-            trimmed += 1
+        if res.status == "optimized":
+            optimized += 1
             if not dry_run:
-                saved_bytes += max(0, res.bytes_before - res.bytes_after)
+                saved_bytes += res.bytes_before - res.bytes_after
         elif res.status == "error":
             errors += 1
         else:
@@ -707,13 +611,13 @@ def auto_trim_folder(
         if progress_callback:
             progress_callback(idx, total, fpath.name, res)
 
-    if trimmed > 0 and not dry_run:
+    if optimized > 0 and not dry_run:
         clear_media_cache()
 
     return {
         "total": total,
         "processed": len(results),
-        "trimmed": trimmed,
+        "optimized": optimized,
         "skipped": skipped,
         "errors": errors,
         "saved_bytes": saved_bytes,

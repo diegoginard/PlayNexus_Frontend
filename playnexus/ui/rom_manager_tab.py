@@ -48,6 +48,8 @@ from playnexus.services.rom_manager import (
     export_audit_csv,
     find_fuzzy_media_candidates,
     format_file_size,
+    get_list_folder_for_media_key,
+    is_list_bezel_hud_enabled,
     rename_orphan_media_file,
     replace_game_rom_file,
 )
@@ -1773,12 +1775,27 @@ class RomManagerWidget(QWidget):
             if (cur_rd and cur_rd.get("list_type") == "menu")
             else int(cur_rd.get("game_count", 0) if cur_rd else 0)
         )
+        prev_bezel_spec = (
+            next((sp for sp in self._summary.specs if sp.key == "bezel_hud"), None)
+            if self._summary
+            else None
+        )
+        want_bezel_hud = is_list_bezel_hud_enabled(cur_rd)
+        bezel_hud_dir = get_list_folder_for_media_key(cur_rd, "bezel_hud")
+        bezel_hud_changed = (
+            self._summary is not None
+            and (
+                (prev_bezel_spec is not None) != want_bezel_hud
+                or (prev_bezel_spec is not None and prev_bezel_spec.folder_path != bezel_hud_dir)
+            )
+        )
         summary_stale = (
             self._sources_initialized
             and (
                 self._summary is None
                 or int(self._summary.list_id) != int(cur_id)
                 or int(self._summary.total_roms) != expected_count
+                or bezel_hud_changed
             )
         )
         if auto_scan or summary_stale:

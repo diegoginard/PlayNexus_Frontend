@@ -22,7 +22,7 @@ class ThemeLayout(ConsoleThemeLayout):
         {'key': 'video', 'label': 'Video Snaps', 'extensions': ['.mp4', '.mkv', '.avi', '.webm'], 'required': True},
         {'key': 'wheel', 'label': 'Wheel Logos', 'extensions': ['.png', '.webp'], 'required': True},
         {'key': 'cartart', 'label': 'Cartuchos', 'extensions': ['.png', '.webp'], 'required': True},
-        {'key': 'boxart', 'label': 'Box Art / Cajas', 'extensions': ['.png', '.jpg', '.jpeg', '.webp'], 'required': False},
+        {'key': 'boxart', 'label': 'Box Art / Cajas', 'extensions': ['.png', '.jpg', '.jpeg', '.webp'], 'required': True},
     ]
 
     # 2. Fuentes tipográficas
@@ -74,3 +74,10 @@ class ThemeLayout(ConsoleThemeLayout):
     BOTTOM_LETTER_SPACING = 1.5
     BOTTOM_TITLE_W_RATIO = 0.65
     BOTTOM_COUNTER_W_RATIO = 0.25
+
+    def configure_animations(self):
+        self.animate_avatar()
+        self.animate_logo()
+        self.animate_cart(end_y=0.54)
+        self.animate_boxart(slide_offset_x=-0.5)
+        self.animate_pointer()

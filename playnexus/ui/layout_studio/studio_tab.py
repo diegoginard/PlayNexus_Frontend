@@ -1080,44 +1080,8 @@ class LayoutStudioWidget(QWidget):
             new_elements_block = "ELEMENTS = [\n" + "\n".join(elements_code) + "\n    ]"
             new_code = re.sub(r"ELEMENTS\s*=\s*\[.*?\]", new_elements_block, current_code, flags=re.DOTALL)
         else:
-            # Layout de producción existente: mantener constantes intactas y persistir STUDIO_ELEMENTS
-            # para evitar doble reescalado o doble desplazamiento al aplicar los overrides.
-            new_code = current_code
-
-            studio_effects = {
-                "shader_preset": sh_lit,
-                "shader_target": tg_val,
-                "particle_preset": pt_lit,
-            }
-            # Persistir STUDIO_ELEMENTS, STUDIO_EFFECTS y el hook de runtime al final del módulo
-            studio_lines = [f"    {elem.to_dict()!r}," for elem in sorted(self.current_project.elements, key=lambda e: e.z_index)]
-            studio_block = (
-                "# --- PLAYNEXUS STUDIO OVERRIDES START ---\n"
-                "STUDIO_ELEMENTS = [\n" + "\n".join(studio_lines) + "\n]\n"
-                f"STUDIO_EFFECTS = {studio_effects!r}\n"
-                "try:\n"
-                "    from playnexus.ui.layout_studio.runtime_hook import install_studio_overrides as _install_studio_overrides\n"
-                "    _orig_init = ThemeLayout.__init__\n"
-                "    def _studio_patched_init(self, *args, **kwargs):\n"
-                "        _orig_init(self, *args, **kwargs)\n"
-                "        _install_studio_overrides(self, STUDIO_ELEMENTS, **STUDIO_EFFECTS)\n"
-                "    if not getattr(ThemeLayout.__init__, '_is_studio_patched', False):\n"
-                "        _orig_init = ThemeLayout.__init__\n"
-                "        _studio_patched_init._is_studio_patched = True\n"
-                "        ThemeLayout.__init__ = _studio_patched_init\n"
-                "except Exception:\n"
-                "    pass\n"
-                "# --- PLAYNEXUS STUDIO OVERRIDES END ---\n"
-            )
-            if "# --- PLAYNEXUS STUDIO OVERRIDES START ---" in new_code:
-                new_code = re.sub(
-                    r"# --- PLAYNEXUS STUDIO OVERRIDES START ---.*?# --- PLAYNEXUS STUDIO OVERRIDES END ---\n?",
-                    studio_block,
-                    new_code,
-                    flags=re.DOTALL,
-                )
-            else:
-                new_code = new_code.rstrip() + "\n\n" + studio_block
+            # Layout declarativo: escribir parámetros directamente en class ThemeLayout sin STUDIO_ELEMENTS
+            new_code = self._apply_project_to_declarative_theme(current_code, sh_lit, tg_val, pt_lit)
 
         self._cached_code = new_code
         if self.side_tabs.currentIndex() == 1:
@@ -1127,6 +1091,114 @@ class LayoutStudioWidget(QWidget):
             self._pending_code_sync = True
 
         self._is_syncing = False
+
+    @staticmethod
+    def _upsert_theme_attr(code: str, attr: str, val_repr: str) -> str:
+        """Actualiza o inserta una constante declarativa dentro de `class ThemeLayout`."""
+        pat = re.compile(rf"^([ \t]+){re.escape(attr)}\s*=.*$", re.MULTILINE)
+        if pat.search(code):
+            return pat.sub(rf"\g<1>{attr} = {val_repr}", code, count=1)
+        return code.rstrip() + f"\n    {attr} = {val_repr}\n"
+
+    def _apply_project_to_declarative_theme(
+        self,
+        code: str,
+        shader_preset: str | None,
+        shader_target: str,
+        particle_preset: str | None,
+    ) -> str:
+        """Hornea las posiciones/tamaños/efectos editados directamente en `class ThemeLayout`."""
+        clean = re.sub(
+            r"\n*# --- PLAYNEXUS STUDIO OVERRIDES START ---.*?# --- PLAYNEXUS STUDIO OVERRIDES END ---\n?",
+            "\n",
+            code,
+            flags=re.DOTALL,
+        ).rstrip() + "\n"
+
+        if not self.current_project:
+            return clean
+
+        cls_attrs: dict[str, Any] = {}
+        try:
+            for node in ast.walk(ast.parse(clean)):
+                if isinstance(node, ast.ClassDef) and node.name == "ThemeLayout":
+                    for st in node.body:
+                        if isinstance(st, ast.Assign):
+                            for t in st.targets:
+                                if isinstance(t, ast.Name):
+                                    try:
+                                        cls_attrs[t.id] = ast.literal_eval(st.value)
+                                    except Exception:
+                                        pass
+        except Exception:
+            pass
+
+        is_cd = bool(cls_attrs.get("IS_CD", False))
+        box_anchor = str(cls_attrs.get("BOXART_ANCHOR", "bottom"))
+        old_av_x = float(cls_attrs.get("AVATAR_X", 0.0))
+        old_av_y = float(cls_attrs.get("AVATAR_Y", 0.0))
+        old_av_s = float(cls_attrs.get("AVATAR_SCALE", 1.0))
+        old_con_x = float(cls_attrs.get("CONSOLE_X", 0.0))
+        old_con_y = float(cls_attrs.get("CONSOLE_Y", 0.0))
+        old_con_s = float(cls_attrs.get("CONSOLE_SCALE", 1.0))
+
+        canon_w, canon_h = 1920.0, 1080.0
+        updates: dict[str, Any] = {}
+        for elem in self.current_project.elements:
+            x, y, w, h = float(elem.x), float(elem.y), float(elem.w), float(elem.h)
+            ox, oy, ow, oh = [float(v) for v in (elem.orig_rect or [x, y, w, h])]
+            if [round(x, 1), round(y, 1), round(w, 1), round(h, 1)] == [round(ox, 1), round(oy, 1), round(ow, 1), round(oh, 1)]:
+                continue
+
+            eid = elem.id
+            if eid == "video_snap" and "TV_RECT" in cls_attrs:
+                updates["TV_RECT"] = (round(x / canon_w, 4), round(y / canon_h, 4), round(w / canon_w, 4), round(h / canon_h, 4))
+            elif eid == "boxart":
+                updates["BOXART_X"] = round(x / canon_w, 4)
+                updates["BOXART_W"] = round(w / canon_w, 4)
+                updates["BOXART_H"] = round(h / canon_h, 4)
+                if box_anchor == "bottom":
+                    updates["BOXART_BOTTOM_Y"] = round((y + h) / canon_h, 4)
+                else:
+                    updates["BOXART_Y"] = round(y / canon_h, 4)
+            elif eid == "cartart":
+                updates["CART_RECT"] = (round(x / canon_w, 4), round(y / canon_h, 4), round(w / canon_w, 4), round(h / canon_h, 4))
+                updates["CART_END_X"] = round(x / canon_w, 4)
+                updates["CART_END_Y"] = round(y / canon_h, 4)
+                if is_cd:
+                    updates["DISC_END_Y"] = round(y / canon_h, 4)
+            elif eid == "avatar":
+                ratio = (w / ow) if ow > 0 else 1.0
+                new_s = round(old_av_s * ratio, 4)
+                old_dx = old_av_x * canon_w
+                old_dy = old_av_y * canon_h
+                updates["AVATAR_SCALE"] = new_s
+                updates["AVATAR_X"] = round((x - (ox - old_dx) * ratio) / canon_w, 4)
+                updates["AVATAR_Y"] = round((y - (oy - old_dy) * ratio) / canon_h, 4)
+            elif eid == "console":
+                ratio = (w / ow) if ow > 0 else 1.0
+                new_s = round(old_con_s * ratio, 4)
+                old_cx = old_con_x * canon_w
+                old_cy = canon_h * (1.0 - old_con_s) + old_con_y * canon_h
+                new_cx = x - (ox - old_cx) * ratio
+                new_cy = y - (oy - old_cy) * ratio
+                updates["CONSOLE_SCALE"] = new_s
+                updates["CONSOLE_X"] = round(new_cx / canon_w, 4)
+                updates["CONSOLE_Y"] = round((new_cy - canon_h * (1.0 - new_s)) / canon_h, 4)
+            elif eid == "wheel_list":
+                updates["WHEEL_OFFSET_X"] = round((x - ox) / canon_w, 4)
+                updates["WHEEL_OFFSET_Y"] = round((y - oy) / canon_h, 4)
+
+        if shader_preset is not None or "SHADER_PRESET" in cls_attrs:
+            updates["SHADER_PRESET"] = shader_preset
+        if shader_target != "tv_rect" or "SHADER_TARGET" in cls_attrs:
+            updates["SHADER_TARGET"] = shader_target
+        if particle_preset is not None or "PARTICLE_PRESET" in cls_attrs:
+            updates["PARTICLE_PRESET"] = particle_preset
+
+        for attr, val in updates.items():
+            clean = self._upsert_theme_attr(clean, attr, repr(val))
+        return clean
 
     def _on_code_hot_reloaded(self, code: str):
         """Aplica los cambios del editor de código al lienzo en caliente."""

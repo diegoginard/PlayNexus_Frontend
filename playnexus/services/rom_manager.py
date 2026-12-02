@@ -173,6 +173,15 @@ def normalize_extensions_tuple(raw_exts: list[str] | tuple[str, ...] | None, med
     return tuple(out) if out else default_exts
 
 
+def is_list_bezel_hud_enabled(list_row: dict[str, Any] | None) -> bool:
+    """Indica si una lista de juegos/filtrada tiene activo el Bezel HUD."""
+    if not list_row:
+        return False
+    if str(list_row.get("list_type") or "games").strip().lower() == "menu":
+        return False
+    return str(list_row.get("bezel_hud_enabled", "true")).strip().lower() in ("true", "1")
+
+
 def build_requirement_specs(
     raw_spec: list[dict[str, Any]],
     list_row: dict[str, Any] | None,
@@ -207,6 +216,22 @@ def build_requirement_specs(
                 folder_exists=folder_exists,
                 db_field=get_db_field_for_media_key(key),
                 default_folder_name=str(item.get("folder") or key).strip(),
+            )
+        )
+
+    if is_list_bezel_hud_enabled(list_row) and "bezel_hud" not in seen_keys:
+        hud_folder = get_list_folder_for_media_key(list_row, "bezel_hud")
+        specs.append(
+            MediaRequirementSpec(
+                key="bezel_hud",
+                label=tr("svc.rom_mgr.col_bezel_hud", "Bezel-Hud"),
+                extensions=(".png",),
+                required=False,
+                media_kind="image",
+                folder_path=hud_folder,
+                folder_exists=bool(hud_folder and os.path.isdir(hud_folder)),
+                db_field="bezel_hud_path",
+                default_folder_name="bezel_hud",
             )
         )
     return specs
@@ -556,6 +581,8 @@ def audit_list_media(
         orphans: list[OrphanMediaFile] = []
         for stem_low, entries in by_stem.items():
             if stem_low in used_stems:
+                continue
+            if spec.key in ("bezel", "bezel_hud") and stem_low in _PROTECTED_SHARED_STEMS:
                 continue
             for ext_low, full_path, size, fname in entries:
                 if ext_low not in allowed_kind_exts:

@@ -147,7 +147,7 @@ class CompositeScraperEngine:
                 failed[key] = tr("svc.scraper.cancelled", "Cancelled")
                 continue
             spec = specs_by_key.get(key)
-            asset = candidate.assets.get(key)
+            asset = candidate.asset_for_slot(key)
             if not spec:
                 failed[key] = tr("svc.scraper.slot_undeclared", "Slot not declared in layout")
                 continue
@@ -285,8 +285,9 @@ class CompositeScraperEngine:
                 matched_providers.append(prov.provider_label)
 
             for k in remaining:
-                if k in top.assets and k not in merged_assets:
-                    merged_assets[k] = top.assets[k]
+                cand_asset = top.asset_for_slot(k)
+                if cand_asset is not None and k not in merged_assets:
+                    merged_assets[k] = cand_asset
 
         if best_candidate is None and not merged_assets:
             return RomScrapeOutcome(

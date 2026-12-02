@@ -67,6 +67,7 @@ class ThemeLayout(CommonThemeLayout):
     CAB_MAX_WIDTH_RATIO = 0.82
     SNAP_LOCAL_RECT = QRect(200, 318, 706, 526)
     MARQUEE_LOCAL_RECT = QRect(138, 0, 832, 227)
+    DRAW_VIDEO_BACKDROP = False
 
     WHEEL_FADEOUT_DELAY_MS = 1400
     FLYER_DELAY_MS = 1500
@@ -118,18 +119,11 @@ class ThemeLayout(CommonThemeLayout):
         self._art_debounce_timer.setInterval(100)
         self._art_debounce_timer.timeout.connect(self._on_art_debounce_timeout)
 
-        self._flyer_slide = 1.0
-        self._flyer_ready = False
-        self._flyer_delay_timer = QTimer(self)
-        self._flyer_delay_timer.setSingleShot(True)
-        self._flyer_delay_timer.setInterval(int(self.FLYER_DELAY_MS))
-        self._flyer_delay_timer.timeout.connect(self._on_flyer_delay_timeout)
-
-        self._flyer_anim_timer = QTimer(self)
-        self._flyer_anim_timer.setInterval(16)
-        self._flyer_anim_timer.timeout.connect(self._on_flyer_anim_tick)
-
         self._init_bg_player()
+
+    def configure_animations(self):
+        self.animate_flyer(delay_ms=self.FLYER_DELAY_MS)
+        self.animate_pointer()
 
     # -------------------------------------------------------------------------
     # REPRODUCTORES DE VIDEO (FONDO + CRT ARCADE)
@@ -280,44 +274,6 @@ class ThemeLayout(CommonThemeLayout):
             for k in ("cabinet", "marquee"):
                 if m.get(k):
                     self._get_cached_art_pixmap(m[k])
-
-    def _reset_flyer_state(self):
-        self._flyer_ready = False
-        self._flyer_slide = 1.0
-        self._current_flyer_pix = None
-        if hasattr(self, "_flyer_delay_timer"):
-            self._flyer_delay_timer.stop()
-        if hasattr(self, "_flyer_anim_timer") and self._flyer_anim_timer.isActive():
-            self._flyer_anim_timer.stop()
-
-    def _on_flyer_delay_timeout(self):
-        if not self.games or not (0 <= self.selected_index < len(self.games)):
-            self._reset_flyer_state()
-            return
-        flyer_file = self.current_media.get("flyer") if self.current_media else None
-        self._current_flyer_pix = self._get_cached_art_pixmap(flyer_file) if flyer_file else None
-        if self._current_flyer_pix and not self._current_flyer_pix.isNull():
-            self._flyer_slide = 1.0
-            self._flyer_ready = True
-            self._flyer_anim_timer.start()
-            self.update()
-        else:
-            self._flyer_ready = False
-            self._current_flyer_pix = None
-
-    def _on_flyer_anim_tick(self):
-        if not self._flyer_ready or self._current_flyer_pix is None:
-            self._flyer_anim_timer.stop()
-            return
-        if self._flyer_slide > 0.005:
-            self._flyer_slide *= 0.82
-            if self._flyer_slide < 0.005:
-                self._flyer_slide = 0.0
-                self._flyer_anim_timer.stop()
-        else:
-            self._flyer_slide = 0.0
-            self._flyer_anim_timer.stop()
-        self.update()
 
     def _on_art_debounce_timeout(self):
         if not self.games or not (0 <= self.selected_index < len(self.games)):
@@ -543,25 +499,6 @@ class ThemeLayout(CommonThemeLayout):
         max_cab_w = int(w * float(self.CAB_MAX_WIDTH_RATIO))
         return min(cab_w, max_cab_w), h
 
-    def _draw_flyer(self, painter: QPainter, w: int, h: int):
-        if not self._flyer_ready:
-            return
-        pix = self._current_flyer_pix
-        if not pix or pix.isNull():
-            return
-        target_w = int(w * 0.22 * 1.30)
-        target_h = int(h * 0.52 * 1.30)
-        target_x = int(w * 0.67) + int(self._flyer_slide * (w * 0.35))
-        target_y = int(h * 0.26)
-        if target_x >= w:
-            return
-        pw, ph = pix.width(), pix.height()
-        s = min(target_w / pw, target_h / ph) if pw > 0 and ph > 0 else 1.0
-        dw, dh = int(pw * s), int(ph * s)
-        ax = target_x + (target_w - dw) // 2
-        ay = target_y + (target_h - dh) // 2
-        painter.drawPixmap(QRect(ax, ay, dw, dh), pix)
-
     def _draw_footer(self, painter: QPainter, w: int, h: int):
         bar_h = max(26, int(h * 0.042))
         bar_y = h - bar_h
@@ -618,7 +555,8 @@ class ThemeLayout(CommonThemeLayout):
             )
 
             # 2. Monitor CRT, Bezel y vidrio rayado
-            painter.fillRect(snap_rect, QColor(0, 0, 0))
+            if getattr(self, "DRAW_VIDEO_BACKDROP", False):
+                painter.fillRect(snap_rect, QColor(0, 0, 0))
             if self._game_video_image and not self._game_video_image.isNull():
                 vw, vh = self._game_video_image.width(), self._game_video_image.height()
                 s = min(snap_rect.width() / vw, snap_rect.height() / vh) if vw > 0 and vh > 0 else 1.0
@@ -726,33 +664,3 @@ class ThemeLayout(CommonThemeLayout):
             event.accept()
             return
         super().mouseReleaseEvent(event)
-
-# --- PLAYNEXUS STUDIO OVERRIDES START ---
-STUDIO_ELEMENTS = [
-    {'id': 'bg_image', 'name': 'Fondo (Video / Imagen)', 'type': 'image', 'x': 0.0, 'y': 0.0, 'w': 1920.0, 'h': 1080.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 5, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [0.0, 0.0, 1920.0, 1080.0], 'media_key': '', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'video_snap', 'name': 'Pantalla CRT (Video Snap)', 'type': 'video', 'x': 200.0, 'y': 318.0, 'w': 706.0, 'h': 526.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 10, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [200.0, 318.0, 706.0, 526.0], 'media_key': 'video', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'bezel', 'name': 'Bisel de Monitor (Bezel)', 'type': 'image', 'x': 200.0, 'y': 318.0, 'w': 706.0, 'h': 526.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 15, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [200.0, 318.0, 706.0, 526.0], 'media_key': 'bezel', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'scratches', 'name': 'Reflejo Vidrio CRT (gtc-common)', 'type': 'effect', 'x': 200.0, 'y': 318.0, 'w': 706.0, 'h': 526.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 20, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [200.0, 318.0, 706.0, 526.0], 'media_key': '', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'marquee', 'name': 'Marquesina (Marquee)', 'type': 'marquee', 'x': 138.0, 'y': 0.0, 'w': 832.0, 'h': 227.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 25, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [138.0, 0.0, 832.0, 227.0], 'media_key': 'marquee', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'cabinet', 'name': 'Mueble Arcade (Cabinet)', 'type': 'cabinet', 'x': 0.0, 'y': 0.0, 'w': 1300.0, 'h': 1080.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 30, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [0.0, 0.0, 1300.0, 1080.0], 'media_key': 'cabinet', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'flyer', 'name': 'Flyer Publicitario', 'type': 'image', 'x': 1286.4, 'y': 280.8, 'w': 549.1, 'h': 730.1, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 35, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [1286.4, 280.8, 549.1, 730.1], 'media_key': 'flyer', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': 'flyer_slide_right', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'wheel_list', 'name': 'Ruleta Curva (Wheel Conveyor)', 'type': 'wheel', 'x': 1208.0, 'y': 0.0, 'w': 684.0, 'h': 1080.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 40, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [1208.0, 0.0, 684.0, 1080.0], 'media_key': 'wheel', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'pointer', 'name': 'Puntero de Ruleta', 'type': 'image', 'x': 1772.0, 'y': 424.0, 'w': 144.0, 'h': 264.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 45, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [1772.0, 424.0, 144.0, 264.0], 'media_key': '', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': 'pointer_pulse', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'footer_frame', 'name': 'Barra Inferior (Footer)', 'type': 'image', 'x': 0.0, 'y': 999.0, 'w': 1920.0, 'h': 81.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 50, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [0.0, 999.0, 1920.0, 81.0], 'media_key': '', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'title_text', 'name': 'Título del Juego (Footer)', 'type': 'text', 'x': 153.6, 'y': 1004.1, 'w': 1190.4, 'h': 81.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 55, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [153.6, 999.0, 1190.4, 81.0], 'media_key': '', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-    {'id': 'counter_text', 'name': 'Contador de Juegos (Footer)', 'type': 'text', 'x': 1344.0, 'y': 999.0, 'w': 499.2, 'h': 81.0, 'rotation': 0.0, 'opacity': 1.0, 'z_index': 60, 'visible': True, 'locked': False, 'corner_pins': None, 'orig_rect': [1344.0, 999.0, 499.2, 81.0], 'media_key': '', 'resource_path': '', 'text_template': '{title}', 'font_file': '', 'font_size': 24, 'text_color': '#ffffff', 'text_align': 'left', 'wheel_orientation': 'vertical', 'wheel_visible_items': 9, 'wheel_item_spacing': 85.0, 'wheel_curvature': 0.0, 'effect_type': '', 'effect_intensity': 0.4, 'effect_param': 4.0, 'anim_type': '', 'anim_delay': 0.0, 'anim_duration': 0.8},
-]
-STUDIO_EFFECTS = {'shader_preset': None, 'shader_target': 'tv_rect', 'particle_preset': None}
-try:
-    from playnexus.ui.layout_studio.runtime_hook import install_studio_overrides as _install_studio_overrides
-    _orig_init = ThemeLayout.__init__
-    def _studio_patched_init(self, *args, **kwargs):
-        _orig_init(self, *args, **kwargs)
-        _install_studio_overrides(self, STUDIO_ELEMENTS, **STUDIO_EFFECTS)
-    if not getattr(ThemeLayout.__init__, '_is_studio_patched', False):
-        _orig_init = ThemeLayout.__init__
-        _studio_patched_init._is_studio_patched = True
-        ThemeLayout.__init__ = _studio_patched_init
-except Exception:
-    pass
-# --- PLAYNEXUS STUDIO OVERRIDES END ---

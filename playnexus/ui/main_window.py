@@ -2424,6 +2424,29 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _ensure_active_layout_media_playing(self):
+        """Asegura que el layout visible en Biblioteca reanude su video tras restaurar la ventana."""
+        if self.isMinimized() or not hasattr(self, "main_tabs") or self.main_tabs.currentIndex() != 0:
+            return
+        cur = self.layout_stack.currentWidget() if hasattr(self, "layout_stack") else None
+        if not cur:
+            return
+        if hasattr(cur, "resume_media") and callable(cur.resume_media):
+            try:
+                cur.resume_media()
+            except Exception:
+                pass
+        elif hasattr(cur, "_update_current_selection") and callable(cur._update_current_selection):
+            try:
+                cur._update_current_selection()
+            except Exception:
+                pass
+
+    def resume_active_media(self):
+        """Reanuda el layout activo de Biblioteca al cerrar un emulador o restaurar la ventana."""
+        self._ensure_active_layout_media_playing()
+        QTimer.singleShot(60, self._ensure_active_layout_media_playing)
+
     def _on_emulators_changed(self):
         """Callback cuando se modifica algún emulador en la pestaña de emuladores."""
         self.refresh_emulators()
@@ -2460,15 +2483,29 @@ class MainWindow(QMainWindow):
         if event.type() == QEvent.Type.WindowStateChange:
             old_state = event.oldState()
             if self.isMinimized():
-                self.stop_all_active_media()
-            elif (old_state & Qt.WindowMinimized) and not self.isMinimized():
-                if hasattr(self, "main_tabs") and self.main_tabs.currentIndex() == 0:
+                emu_active = bool(getattr(self, "_restore_after_emulator", False))
+                if not emu_active:
+                    try:
+                        from playnexus.services.emulator_manager import EMULATOR_MANAGER
+                        emu_active = EMULATOR_MANAGER.is_launching_or_running()
+                    except Exception:
+                        pass
+                if emu_active:
                     cur = self.layout_stack.currentWidget() if hasattr(self, "layout_stack") else None
-                    if cur:
-                        if hasattr(cur, "resume_media") and callable(cur.resume_media):
-                            cur.resume_media()
-                        elif hasattr(cur, "_update_current_selection") and callable(cur._update_current_selection):
-                            cur._update_current_selection()
+                    if cur and hasattr(cur, "pause_media") and callable(cur.pause_media):
+                        try:
+                            cur.pause_media()
+                        except Exception:
+                            pass
+                    if getattr(self, "rom_manager_tab", None):
+                        try:
+                            self.rom_manager_tab.stop_media()
+                        except Exception:
+                            pass
+                else:
+                    self.stop_all_active_media()
+            elif (old_state & Qt.WindowMinimized) and not self.isMinimized():
+                self.resume_active_media()
         super().changeEvent(event)
 
     def closeEvent(self, event):

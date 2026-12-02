@@ -1826,7 +1826,7 @@ class SingleRomScrapeDialog(QDialog):
 
         self._clear_extra_slots()
         for k in cand.assets.keys():
-            if k not in self.specs_by_key:
+            if k not in self.specs_by_key and not (k == "bezel" and "bezel_hud" in self.specs_by_key):
                 v_list = cand.variants_for_slot(k)
                 if v_list:
                     self._add_extra_slot_row(k, v_list)

@@ -79,6 +79,9 @@ class ThemeLayout(CommonThemeLayout):
         self._current_artwork_pixmap: QPixmap | None = None
         self._video_frame_painting = False
 
+    def configure_animations(self):
+        self.animate_pointer()
+
     def _clear_selected_media(self):
         self._current_artwork_pixmap = None
         super()._clear_selected_media()

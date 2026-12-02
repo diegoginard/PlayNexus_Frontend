@@ -16,11 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from playnexus.ui.layouts.base import BaseLayout
-from playnexus.ui.layouts.theme_base import CommonThemeLayout
 from playnexus.services.themes import get_theme_info
-
-# Alias de compatibilidad (CommonThemeLayout hereda de BaseLayout)
-BaseThemeLayout = CommonThemeLayout
 
 # Cache de clases de layouts cargadas por mtime para recarga inmediata al editar
 _THEME_CLASS_CACHE: dict[str, tuple[float, type[Any]]] = {}
@@ -141,24 +137,4 @@ def get_theme_layout_class(theme_name: str) -> type[Any]:
         print(f"[PlayNexus] Error al cargar layout desde {theme_file}: {e}")
 
     return BaseLayout
-
-
-class SystemThemeLayout(BaseLayout):
-    """
-    Fábrica compatible hacia atrás. Instancia la clase autónoma
-    'ThemeLayout' definida en la carpeta de cada sistema.
-    """
-    def __new__(cls, theme_name: str = "Super Nintendo Entertainment System", parent=None):
-        """Gestiona la operación '__new__' de este layout temático."""
-        target_cls = get_theme_layout_class(theme_name)
-        if target_cls is not cls and target_cls is not BaseLayout:
-            try:
-                return target_cls(theme_name=theme_name, parent=parent)
-            except TypeError:
-                return target_cls(parent=parent)
-        return super().__new__(cls)
-
-    def __init__(self, theme_name: str = "Super Nintendo Entertainment System", parent=None):
-        """Inicializa los componentes internos, estructuras de datos y temporizadores del objeto."""
-        super().__init__(parent=parent, theme_name=theme_name)
 

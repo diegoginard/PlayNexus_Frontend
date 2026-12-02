@@ -940,6 +940,19 @@ class WheelLayout(BaseLayout):
             self.video_widget.clear_frame()
         self._video_stack.setCurrentIndex(0)
 
+    def resume_media(self):
+        """Reanuda el video snap actual o lo recarga si fue detenido al ocultarse/minimizar."""
+        super().resume_media()
+        if not self.isVisible() or not self._player_initialized or not self.player:
+            return
+        video_file = (self.current_media or {}).get("video")
+        if video_file and os.path.isfile(video_file):
+            from PySide6.QtMultimedia import QMediaPlayer
+            if self.player.source().isEmpty() or self.player.playbackState() != QMediaPlayer.PlayingState:
+                self._start_video()
+            elif hasattr(self, "_video_stack"):
+                self._video_stack.setCurrentIndex(1)
+
     def hideEvent(self, event):
         # Detener video al salir o cambiar de pestaña para liberar recursos
         self.stop_media()

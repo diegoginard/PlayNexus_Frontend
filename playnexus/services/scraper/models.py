@@ -371,7 +371,18 @@ class ScraperCandidate:
         if vars_list:
             return list(vars_list)
         single = self.assets.get(slot_key)
-        return [single] if single else []
+        if single:
+            return [single]
+        if slot_key == "bezel_hud":
+            return self.variants_for_slot("bezel")
+        return []
+
+    def asset_for_slot(self, slot_key: str) -> ScraperMediaAsset | None:
+        """Retorna el activo principal para un slot, mapeando `bezel_hud` al recurso `bezel`."""
+        asset = self.assets.get(slot_key)
+        if asset is None and slot_key == "bezel_hud":
+            asset = self.assets.get("bezel")
+        return asset
 
 
 @dataclass
