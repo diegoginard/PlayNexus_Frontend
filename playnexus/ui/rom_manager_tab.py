@@ -2365,10 +2365,16 @@ class RomManagerWidget(QWidget):
 
         act_scrape_single = None
         act_ra_single = None
+        act_scrape_single = None
+        act_ra_single = None
         act_manual = None
+        act_art_studio = None
         if not rom.is_menu_target and rom.stem:
             act_scrape_single = menu.addAction(
                 tr("rom_mgr.ctx_scrape_single", "🌐 Search online media for '{title}'…", title=rom.title)
+            )
+            act_art_studio = menu.addAction(
+                tr("rom_mgr.ctx_art_studio", "🖼️ Create art in Art Studio…")
             )
             act_ra_single = menu.addAction(tr("rom_mgr.ctx_ra_single", "🏆 View / Sync RetroAchievements…"))
             from playnexus.services.media import resolve_game_manual_pdf
@@ -2400,6 +2406,8 @@ class RomManagerWidget(QWidget):
             self._handle_delete_file(slot.file_path)
         elif act_scrape_single and chosen == act_scrape_single:
             self._open_single_rom_scrape(rom.game_id)
+        elif act_art_studio and chosen == act_art_studio:
+            self._send_to_art_studio(rom, spec_key)
         elif act_ra_single and chosen == act_ra_single:
             self._open_ra_single(rom.game_id)
         elif act_manual and chosen == act_manual:
@@ -2410,6 +2418,25 @@ class RomManagerWidget(QWidget):
             self._confirm_and_replace_rom(rom.game_id)
         elif act_delete_game and chosen == act_delete_game:
             self._confirm_and_delete_game(rom.game_id)
+
+    def _send_to_art_studio(self, rom, spec_key: str | None) -> None:
+        img_path = ""
+        if spec_key and spec_key in rom.slots and rom.slots[spec_key].file_path:
+            img_path = rom.slots[spec_key].file_path
+        else:
+            for k in ("boxart", "flyer", "screenshot", "cartart", "discart"):
+                if k in rom.slots and rom.slots[k].file_path:
+                    img_path = rom.slots[k].file_path
+                    break
+        mw = self.window()
+        if hasattr(mw, "main_tabs") and hasattr(mw, "_art_studio_container"):
+            mw.main_tabs.setCurrentWidget(mw._art_studio_container)
+            if getattr(mw, "art_studio_tab", None) is not None and img_path:
+                slot = mw.art_studio_tab.canvas._find_slot(mw.art_studio_tab.canvas.selected_slot_id)
+                if slot is not None:
+                    mw.art_studio_tab.canvas.push_undo()
+                    slot.sample_image_path = img_path
+                    mw.art_studio_tab.canvas.update()
 
     def _get_spec(self, key: str | None) -> MediaRequirementSpec | None:
         if not self._summary or not key:

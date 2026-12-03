@@ -592,6 +592,20 @@ class MainWindow(QMainWindow):
             group_title=grp_studio,
         )
 
+        # Carga perezosa de Art Studio
+        self.art_studio_tab = None
+        self._art_studio_container = QWidget()
+        art_container_layout = QVBoxLayout(self._art_studio_container)
+        art_container_layout.setContentsMargins(0, 0, 0, 0)
+        art_container_layout.setSpacing(0)
+        self._art_studio_tab_index = self.main_tabs.add_page(
+            self._art_studio_container,
+            tr("mw.tabs.art_studio", "🖼️  Art Studio"),
+            icon_id="art_studio",
+            accent_hex="#38bdf8",
+            group_title=grp_studio,
+        )
+
         self.settings_tab = SystemSettingsWidget(self.db, self)
         self.settings_tab.settings_saved.connect(self._on_settings_saved)
         self.main_tabs.add_page(
@@ -2289,6 +2303,13 @@ class MainWindow(QMainWindow):
                     self._layout_studio_container.layout().addWidget(self.layout_studio_tab)
                 elif not getattr(self.layout_studio_tab, "current_project", None):
                     self.layout_studio_tab.refresh_layouts_list()
+            elif current_widget == getattr(self, "_art_studio_container", None):
+                if self.art_studio_tab is None:
+                    from playnexus.ui.art_studio import ArtStudioWidget
+                    self.art_studio_tab = ArtStudioWidget(self.db, self._art_studio_container)
+                    self._art_studio_container.layout().addWidget(self.art_studio_tab)
+                else:
+                    self.art_studio_tab.refresh_templates_list()
 
     def _on_layout_studio_saved(self, layout_name: str):
         """Invalida la caché del layout y lo recarga de forma segura y sin bloquear la interfaz."""
