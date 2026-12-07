@@ -1,6 +1,6 @@
 <a id="english"></a>
 
-# PlayNexus v1.5.5 — Emulation Frontend for Windows
+# PlayNexus v1.9.13 — Emulation Frontend for Windows
 
 > **Language:** **English** | [Español](#spanish)
 
@@ -24,7 +24,7 @@ Running `python build_executables.py` compiles a fast shared `--onedir` build (e
   - `dist/_internal/`: Shared Python, PySide6, OpenGL, and QtMultimedia runtime used by both executables.
   - `dist/config/`: Includes `emulator_templates.txt` **without overwriting `settings.txt`**, preserving user settings across updates (on a fresh install, `settings.txt` is automatically generated on first launch defaulting to `app_language = en`).
   - `dist/lang/`: Plain-text UI language packs (`en.txt`, `es.txt`, plus any custom `<code>.txt` translations you add).
-  - `dist/tools/`: Bundled `ffmpeg/` (`ffmpeg.exe`, `ffprobe.exe`, `ffplay.exe`) ready out of the box for the Pro Toolkit video normalizer.
+  - `dist/tools/`: Optional folder for on-demand external tools such as `ffmpeg/ffmpeg.exe` (downloaded from Pro Toolkit when needed, keeping the main package lightweight).
   - `dist/emulators/`: Clean folder ready for user-configured emulator profiles.
   - `dist/lists/`: Clean folder ready for your game lists and menus.
   - `dist/icons/`: System and arcade icons.
@@ -54,6 +54,14 @@ Running `python build_executables.py` compiles a fast shared `--onedir` build (e
    ```powershell
    python -m playnexus --player
    ```
+
+---
+
+## ✨ What's New in v1.9.x
+
+- **🖼️ PlayNexus Art Studio:** Built-in template editor & media generator (`art_studio_templates/`) with two dedicated tabs (**Create Template** with Photoshop-style layer stack, 4-corner perspective warp, disc/ring masks, and precision loupe; **Generate Media** for 1×1 and batch generation).
+- **🎬 On-Demand FFmpeg Downloader:** Download `ffmpeg.exe` directly from **Pro Toolkit** into `tools/ffmpeg/` with SHA-256 verification, keeping the distribution lightweight.
+- **🏆 RetroAchievements Sidebar, Accounts Tab & Runtime:** Dedicated **RetroAchievements** view in the main sidebar with list selector, centralized **Accounts** tab in Settings (ScreenScraper & RetroAchievements), and `RARuntimeSession` lifecycle integration for compatible emulators (e.g. RetroArch).
 
 ---
 

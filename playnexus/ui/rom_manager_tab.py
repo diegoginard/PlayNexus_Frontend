@@ -1508,13 +1508,6 @@ class RomManagerWidget(QWidget):
         )
         self.btn_toolkit.clicked.connect(self._open_pro_toolkit)
 
-        self.btn_ra_sync = QPushButton(tr("rom_mgr.btn_ra_sync", "🏆 RA Achievements…"))
-        self.btn_ra_sync.setMinimumHeight(34)
-        self.btn_ra_sync.setToolTip(
-            tr("rom_mgr.tip_ra_sync", "Configure API Key and sync RetroAchievements")
-        )
-        self.btn_ra_sync.clicked.connect(self._open_retroachievements)
-
         self.btn_export = QPushButton(tr("rom_mgr.btn_export_csv", "📄 Export CSV"))
         self.btn_export.setMinimumHeight(34)
         self.btn_export.setToolTip(tr("rom_mgr.tip_export_csv", "Export audit and missing media report to CSV"))
@@ -1526,7 +1519,6 @@ class RomManagerWidget(QWidget):
             self.btn_scrape,
             self.btn_scraper_cfg,
             self.btn_toolkit,
-            self.btn_ra_sync,
             self.btn_export,
         ):
             actions_flow.addWidget(btn)
@@ -2407,7 +2399,7 @@ class RomManagerWidget(QWidget):
         elif act_scrape_single and chosen == act_scrape_single:
             self._open_single_rom_scrape(rom.game_id)
         elif act_art_studio and chosen == act_art_studio:
-            self._send_to_art_studio(rom, spec_key)
+            self._send_to_art_studio(rom, slot.spec_key if slot else None)
         elif act_ra_single and chosen == act_ra_single:
             self._open_ra_single(rom.game_id)
         elif act_manual and chosen == act_manual:

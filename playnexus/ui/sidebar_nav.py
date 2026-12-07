@@ -176,6 +176,22 @@ def _draw_nav_icon(painter: QPainter, rect: QRectF, icon_id: str, color: QColor)
         painter.drawPath(tip)
         painter.restore()
 
+    elif icon_id == "retroachievements":
+        # Trofeo de logros
+        cup = QPainterPath()
+        cup.moveTo(cx - w * 0.24, cy - h * 0.30)
+        cup.lineTo(cx + w * 0.24, cy - h * 0.30)
+        cup.quadTo(cx + w * 0.22, cy + h * 0.06, cx, cy + h * 0.12)
+        cup.quadTo(cx - w * 0.22, cy + h * 0.06, cx - w * 0.24, cy - h * 0.30)
+        cup.closeSubpath()
+        fill_c = QColor(color)
+        fill_c.setAlpha(75)
+        painter.setBrush(fill_c)
+        painter.drawPath(cup)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(QPointF(cx, cy + h * 0.12), QPointF(cx, cy + h * 0.28))
+        painter.drawLine(QPointF(cx - w * 0.18, cy + h * 0.28), QPointF(cx + w * 0.18, cy + h * 0.28))
+
     else:  # "settings"
         # Engranaje de precisión
         r_outer = min(w, h) * 0.33

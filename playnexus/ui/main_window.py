@@ -606,6 +606,20 @@ class MainWindow(QMainWindow):
             group_title=grp_studio,
         )
 
+        # Carga perezosa de RetroAchievements
+        self.ra_tab = None
+        self._ra_container = QWidget()
+        ra_container_layout = QVBoxLayout(self._ra_container)
+        ra_container_layout.setContentsMargins(0, 0, 0, 0)
+        ra_container_layout.setSpacing(0)
+        self._ra_tab_index = self.main_tabs.add_page(
+            self._ra_container,
+            tr("mw.tabs.retroachievements", "🏆  RetroAchievements"),
+            icon_id="retroachievements",
+            accent_hex="#facc15",
+            group_title=grp_studio,
+        )
+
         self.settings_tab = SystemSettingsWidget(self.db, self)
         self.settings_tab.settings_saved.connect(self._on_settings_saved)
         self.main_tabs.add_page(
@@ -2310,6 +2324,30 @@ class MainWindow(QMainWindow):
                     self._art_studio_container.layout().addWidget(self.art_studio_tab)
                 else:
                     self.art_studio_tab.refresh_templates_list()
+            elif current_widget == getattr(self, "_ra_container", None):
+                self._refresh_ra_tab()
+
+    def _refresh_ra_tab(self):
+        """Carga o actualiza la vista de RetroAchievements para la lista activa."""
+        from playnexus.ui.ra_dialogs import RABatchSyncDialog
+        lay = self._ra_container.layout()
+        if self.ra_tab is not None:
+            lay.removeWidget(self.ra_tab)
+            self.ra_tab.deleteLater()
+            self.ra_tab = None
+        list_row = self.db.get_list(self.current_list_id) if self.current_list_id else None
+        if not list_row:
+            from PySide6.QtWidgets import QLabel
+            lbl = QLabel(tr("ra.no_list", "Seleccioná una lista de juegos para sincronizar RetroAchievements."))
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.ra_tab = lbl
+            lay.addWidget(lbl)
+            return
+        games = list(self.games_cache or [])
+        dlg = RABatchSyncDialog(self.db, list_row, games, self._ra_container)
+        dlg.setWindowFlags(Qt.WindowType.Widget)
+        self.ra_tab = dlg
+        lay.addWidget(dlg)
 
     def _on_layout_studio_saved(self, layout_name: str):
         """Invalida la caché del layout y lo recarga de forma segura y sin bloquear la interfaz."""

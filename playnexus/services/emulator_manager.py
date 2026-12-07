@@ -141,6 +141,27 @@ class EmulatorManager(QObject):
             except Exception:
                 pass
 
+        # Iniciar sesión RetroAchievements Runtime si el emulador es compatible
+        self._ra_session = None
+        if db and game and emulator and not game.get("is_menu_target"):
+            try:
+                from playnexus.services.ra_runtime import RARuntimeSession
+                ra_gid = int(game.get("ra_game_id") or 0)
+                if ra_gid <= 0 and hasattr(db, "get_game_ra_info"):
+                    info = db.get_game_ra_info(int(game["id"]))
+                    ra_gid = int((info or {}).get("ra_game_id") or 0)
+                if ra_gid > 0:
+                    self._ra_session = RARuntimeSession(
+                        db=db,
+                        game=dict(game),
+                        emulator_name=str(emulator.get("name") or ""),
+                        exe_path=str(emulator.get("executable") or ""),
+                        ra_game_id=ra_gid,
+                    )
+                    self._ra_session.start([])
+            except Exception:
+                self._ra_session = None
+
         # Detener temporizadores previos si existieran
         if self._bezel_delay_timer and self._bezel_delay_timer.isActive():
             self._bezel_delay_timer.stop()
@@ -658,6 +679,19 @@ class EmulatorManager(QObject):
                 pass
 
     def _on_process_ended(self, return_code: int):
+        ra_sess = getattr(self, "_ra_session", None)
+        self._ra_session = None
+        if ra_sess is not None and ra_sess.active:
+            import threading
+            def _sync_ra():
+                try:
+                    ra_sess.end()
+                    gid = ra_sess.game.get("id")
+                    if gid:
+                        self.telemetry_updated.emit(int(gid))
+                except Exception:
+                    pass
+            threading.Thread(target=_sync_ra, daemon=True).start()
         self._timer.stop()
         self.active_proc = None
         self.clear_launching()

@@ -501,6 +501,18 @@ class RABatchSyncDialog(QDialog):
         cfg_box = QGroupBox(tr("ra_dlg.sync_cfg_group", "Sync Configuration"))
         form = QFormLayout(cfg_box)
 
+        # Selector de lista de PlayNexus
+        self.list_combo = QComboBox()
+        all_lists = [l for l in self.db.get_lists() if not l.get("is_menu")]
+        for l in all_lists:
+            self.list_combo.addItem(l.get("name", f"Lista {l.get('id')}"), l.get("id"))
+        if self.list_row:
+            l_idx = self.list_combo.findData(self.list_row.get("id"))
+            if l_idx >= 0:
+                self.list_combo.setCurrentIndex(l_idx)
+        self.list_combo.currentIndexChanged.connect(self._on_list_changed)
+        form.addRow(tr("ra_dlg.list_label", "Lista de PlayNexus:"), self.list_combo)
+
         emu = self.db.get_default_emulator_for_list(self.list_row.get("id")) if self.list_row.get("id") else None
         sys_key, detected_cid = resolve_ra_console_for_list(self.list_row, emulator_row=emu)
         self._detected_sys_key = sys_key
@@ -527,8 +539,6 @@ class RABatchSyncDialog(QDialog):
         root.addWidget(cfg_box)
 
         ctrl = QHBoxLayout()
-        self.btn_creds = QPushButton(tr("ra_dlg.btn_ra_creds", "⚙ RA Credentials…"))
-        self.btn_creds.clicked.connect(self._edit_creds)
         self.btn_start = QPushButton(
             tr("ra_dlg.btn_sync_count", "🏆 Sync {count} game(s)", count=len(self.games))
         )
@@ -537,7 +547,6 @@ class RABatchSyncDialog(QDialog):
         self.btn_cancel = QPushButton(tr("ra_dlg.btn_cancel_icon", "⏹ Cancel"))
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self._cancel_sync)
-        ctrl.addWidget(self.btn_creds)
         ctrl.addWidget(self.btn_start)
         ctrl.addWidget(self.btn_cancel)
         ctrl.addStretch()
@@ -574,6 +583,24 @@ class RABatchSyncDialog(QDialog):
         btn_close.clicked.connect(self.accept)
         footer.addWidget(btn_close)
         root.addLayout(footer)
+
+    def _on_list_changed(self) -> None:
+        lid = self.list_combo.currentData()
+        if not lid:
+            return
+        new_list = self.db.get_list(lid)
+        if not new_list:
+            return
+        self.list_row = new_list
+        self.games = self.db.get_games(lid)
+        emu = self.db.get_default_emulator_for_list(self.list_row.get("id")) if self.list_row.get("id") else None
+        sys_key, detected_cid = resolve_ra_console_for_list(self.list_row, emulator_row=emu)
+        self._detected_sys_key = sys_key
+        if detected_cid > 0:
+            idx = self.console_combo.findData(detected_cid)
+            if idx >= 0:
+                self.console_combo.setCurrentIndex(idx)
+        self.btn_start.setText(tr("ra_dlg.btn_sync_count", "🏆 Sync {count} game(s)", count=len(self.games)))
 
     def _on_console_changed(self) -> None:
         cid = int(self.console_combo.currentData() or 0)

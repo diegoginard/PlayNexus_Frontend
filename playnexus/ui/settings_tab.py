@@ -9,6 +9,8 @@ Permite configurar:
 from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QSize
 from PySide6.QtGui import QFont, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
+    QFormLayout,
+    QLineEdit,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QGroupBox, QCheckBox, QComboBox,
     QSpinBox, QDialog, QMessageBox, QFrame, QScrollArea,
@@ -427,6 +429,10 @@ class SystemSettingsWidget(QWidget):
                 tr("settings.tab.language", "🌐  Language / Idioma"),
                 tr("settings.tab.language_tip", "Interface language selection (lang/*.txt)"),
             ),
+            (
+                tr("settings.tab.accounts", "👤  Cuentas"),
+                tr("settings.tab.accounts_tip", "Credenciales de ScreenScraper, RetroAchievements y servicios externos"),
+            ),
         ]
 
         for item_text, item_tip in sidebar_items:
@@ -811,6 +817,75 @@ class SystemSettingsWidget(QWidget):
         page_lang_layout.addStretch(1)
         self.stacked_widget.addWidget(_make_tab_scroll(page_lang_container))
         self._refresh_languages_combo(keep_selection=False)
+
+        # Sub-pestaña: Cuentas (ScreenScraper, RetroAchievements, futuros servicios)
+        page_acc_container = QWidget()
+        page_acc_layout = QVBoxLayout(page_acc_container)
+        page_acc_layout.setContentsMargins(10, 10, 14, 14)
+        page_acc_layout.setSpacing(14)
+
+        from playnexus.services.scraper.models import load_scraper_config, save_scraper_config
+        from playnexus.services.retroachievements import load_ra_config, save_ra_config, RetroAchievementsClient
+
+        ss_cfg = load_scraper_config(self.db)
+        grp_ss = QGroupBox(tr("settings.accounts.ss_group", "🌐 ScreenScraper"))
+        form_ss = QFormLayout(grp_ss)
+        self.ed_acc_ss_user = QLineEdit(ss_cfg.ss_ssid)
+        self.ed_acc_ss_pass = QLineEdit(ss_cfg.ss_sspassword)
+        self.ed_acc_ss_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        btn_save_ss = QPushButton(tr("settings.accounts.save_ss", "Guardar ScreenScraper"))
+        btn_save_ss.clicked.connect(lambda: (
+            setattr(ss_cfg, "ss_ssid", self.ed_acc_ss_user.text().strip()),
+            setattr(ss_cfg, "ss_sspassword", self.ed_acc_ss_pass.text()),
+            save_scraper_config(self.db, ss_cfg),
+            QMessageBox.information(self, "ScreenScraper", tr("settings.accounts.saved", "Credenciales guardadas.")),
+        ))
+        form_ss.addRow(tr("settings.accounts.user", "Usuario:"), self.ed_acc_ss_user)
+        form_ss.addRow(tr("settings.accounts.password", "Contraseña:"), self.ed_acc_ss_pass)
+        form_ss.addRow("", btn_save_ss)
+        page_acc_layout.addWidget(grp_ss)
+
+        ra_cfg = load_ra_config(self.db)
+        grp_ra = QGroupBox(tr("settings.accounts.ra_group", "🏆 RetroAchievements"))
+        form_ra = QFormLayout(grp_ra)
+        self.ed_acc_ra_user = QLineEdit(ra_cfg.username)
+        self.ed_acc_ra_key = QLineEdit(ra_cfg.api_key)
+        self.ed_acc_ra_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.chk_acc_ra_badges = QCheckBox(tr("settings.accounts.ra_badges", "Mostrar progreso/badges en Biblioteca y Tabla"))
+        self.chk_acc_ra_badges.setChecked(ra_cfg.show_badge)
+        row_ra_btns = QHBoxLayout()
+        btn_test_ra = QPushButton(tr("settings.accounts.test_ra", "🔌 Probar Conexión"))
+        btn_save_ra = QPushButton(tr("settings.accounts.save_ra", "Guardar RetroAchievements"))
+
+        def _test_ra_acc():
+            ok, msg = RetroAchievementsClient().test_connection(
+                self.ed_acc_ra_user.text().strip(), self.ed_acc_ra_key.text().strip()
+            )
+            if ok:
+                QMessageBox.information(self, "RetroAchievements", msg or "OK")
+            else:
+                QMessageBox.warning(self, "RetroAchievements", msg or "Error")
+
+        def _save_ra_acc():
+            ra_cfg.username = self.ed_acc_ra_user.text().strip()
+            ra_cfg.api_key = self.ed_acc_ra_key.text().strip()
+            ra_cfg.show_badge = self.chk_acc_ra_badges.isChecked()
+            save_ra_config(self.db, ra_cfg)
+            QMessageBox.information(self, "RetroAchievements", tr("settings.accounts.saved", "Credenciales guardadas."))
+
+        btn_test_ra.clicked.connect(_test_ra_acc)
+        btn_save_ra.clicked.connect(_save_ra_acc)
+        row_ra_btns.addWidget(btn_test_ra)
+        row_ra_btns.addWidget(btn_save_ra)
+
+        form_ra.addRow(tr("settings.accounts.ra_user", "Usuario RA:"), self.ed_acc_ra_user)
+        form_ra.addRow("Web API Key:", self.ed_acc_ra_key)
+        form_ra.addRow("", self.chk_acc_ra_badges)
+        form_ra.addRow("", row_ra_btns)
+        page_acc_layout.addWidget(grp_ra)
+
+        page_acc_layout.addStretch(1)
+        self.stacked_widget.addWidget(_make_tab_scroll(page_acc_container))
 
         # Seleccionar la primera pestaña lateral por defecto
         self.sidebar.setCurrentRow(0)
