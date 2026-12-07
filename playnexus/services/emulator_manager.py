@@ -396,6 +396,11 @@ class EmulatorManager(QObject):
             return
 
         self._tick_counter += 1
+        # Polling asíncrono de RetroAchievements (~12s) sin bloquear el hilo principal de Qt
+        ra_sess = getattr(self, "_ra_session", None)
+        if ra_sess is not None and ra_sess.active and (self._tick_counter == 40 or self._tick_counter % 240 == 0):
+            import threading
+            threading.Thread(target=ra_sess.poll, daemon=True).start()
         # Localizar el HWND del emulador aunque no haya bezel activo (para foco fiable al arrancar)
         if sys.platform == "win32" and not self._target_emu_hwnd and (self._tick_counter <= 10 or self._tick_counter % 4 == 0) and self._tick_counter <= 120:
             self._target_emu_hwnd = self._find_emulator_hwnd()

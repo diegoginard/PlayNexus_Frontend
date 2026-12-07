@@ -216,6 +216,11 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_path)))
 
         self._build_ui()
+        try:
+            from playnexus.ui.ra_notifications import RANotificationManager
+            RANotificationManager.instance()
+        except Exception:
+            pass
         self.refresh_lists()
         self.refresh_emulators()
 

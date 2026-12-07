@@ -334,15 +334,12 @@ class RAGameDetailDialog(QDialog):
         root.addWidget(self.table, 1)
 
         actions = QHBoxLayout()
-        self.btn_cfg = QPushButton(tr("ra_dlg.btn_ra_creds", "⚙ RA Credentials…"))
-        self.btn_cfg.clicked.connect(self._open_credentials)
         self.btn_sync = QPushButton(tr("ra_dlg.btn_sync_now", "🔄 Refresh Achievements Now"))
         self.btn_sync.setStyleSheet("font-weight: 700;")
         self.btn_sync.clicked.connect(self._sync_now)
         self.btn_close = QPushButton(tr("ra_dlg.btn_close", "Close"))
         self.btn_close.clicked.connect(self.accept)
 
-        actions.addWidget(self.btn_cfg)
         actions.addWidget(self.btn_sync)
         actions.addStretch()
         actions.addWidget(self.btn_close)

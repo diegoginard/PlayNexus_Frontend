@@ -848,6 +848,8 @@ class SystemSettingsWidget(QWidget):
         ra_cfg = load_ra_config(self.db)
         grp_ra = QGroupBox(tr("settings.accounts.ra_group", "🏆 RetroAchievements"))
         form_ra = QFormLayout(grp_ra)
+        self.chk_acc_ra_enabled = QCheckBox(tr("settings.accounts.ra_enabled", "Habilitar RetroAchievements"))
+        self.chk_acc_ra_enabled.setChecked(str(self.db.get_setting("ra_enabled", "1") or "1") != "0")
         self.ed_acc_ra_user = QLineEdit(ra_cfg.username)
         self.ed_acc_ra_key = QLineEdit(ra_cfg.api_key)
         self.ed_acc_ra_key.setEchoMode(QLineEdit.EchoMode.Password)
@@ -856,6 +858,22 @@ class SystemSettingsWidget(QWidget):
         row_ra_btns = QHBoxLayout()
         btn_test_ra = QPushButton(tr("settings.accounts.test_ra", "🔌 Probar Conexión"))
         btn_save_ra = QPushButton(tr("settings.accounts.save_ra", "Guardar RetroAchievements"))
+        btn_ra_register = QPushButton(tr("settings.accounts.ra_register", "🌐 Crear Cuenta"))
+        btn_ra_profile = QPushButton(tr("settings.accounts.ra_profile", "👤 Ver Perfil"))
+        btn_ra_profile.setEnabled(bool(ra_cfg.username.strip()))
+        self.ed_acc_ra_user.textChanged.connect(lambda t: btn_ra_profile.setEnabled(bool(t.strip())))
+
+        def _open_ra_register():
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl("https://retroachievements.org/createaccount.php"))
+
+        def _open_ra_profile():
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            u = self.ed_acc_ra_user.text().strip()
+            if u:
+                QDesktopServices.openUrl(QUrl(f"https://retroachievements.org/user/{u}"))
 
         def _test_ra_acc():
             ok, msg = RetroAchievementsClient().test_connection(
@@ -867,6 +885,7 @@ class SystemSettingsWidget(QWidget):
                 QMessageBox.warning(self, "RetroAchievements", msg or "Error")
 
         def _save_ra_acc():
+            self.db.set_setting("ra_enabled", "1" if self.chk_acc_ra_enabled.isChecked() else "0")
             ra_cfg.username = self.ed_acc_ra_user.text().strip()
             ra_cfg.api_key = self.ed_acc_ra_key.text().strip()
             ra_cfg.show_badge = self.chk_acc_ra_badges.isChecked()
@@ -875,9 +894,14 @@ class SystemSettingsWidget(QWidget):
 
         btn_test_ra.clicked.connect(_test_ra_acc)
         btn_save_ra.clicked.connect(_save_ra_acc)
+        btn_ra_register.clicked.connect(_open_ra_register)
+        btn_ra_profile.clicked.connect(_open_ra_profile)
         row_ra_btns.addWidget(btn_test_ra)
         row_ra_btns.addWidget(btn_save_ra)
+        row_ra_btns.addWidget(btn_ra_register)
+        row_ra_btns.addWidget(btn_ra_profile)
 
+        form_ra.addRow("", self.chk_acc_ra_enabled)
         form_ra.addRow(tr("settings.accounts.ra_user", "Usuario RA:"), self.ed_acc_ra_user)
         form_ra.addRow("Web API Key:", self.ed_acc_ra_key)
         form_ra.addRow("", self.chk_acc_ra_badges)
