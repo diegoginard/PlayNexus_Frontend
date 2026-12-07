@@ -5,6 +5,7 @@ from playnexus.ui.layouts.showcase_layout import ShowcaseLayout
 from playnexus.ui.layouts.banner_layout import BannerLayout
 from playnexus.ui.layouts.table_layout import TableLayout
 from playnexus.ui.layouts.theme_layout import get_theme_layout_class
+from playnexus.ui.layouts import theme_base as _theme_base  # noqa: F401  (PyInstaller)
 from playnexus.services.themes import get_all_theme_layouts
 
 # Registro de layouts estándar disponibles en PlayNexus

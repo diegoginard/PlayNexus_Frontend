@@ -303,6 +303,10 @@ class RomToolkitDialog(QDialog):
         self.btn_pick_ffmpeg.clicked.connect(self._pick_ffmpeg_executable)
         cap_lay.addWidget(self.btn_pick_ffmpeg)
 
+        self.btn_download_ffmpeg = QPushButton(tr("settings.ffmpeg.btn_install", "Descargar / Reinstalar FFmpeg"))
+        self.btn_download_ffmpeg.clicked.connect(self._on_download_ffmpeg)
+        cap_lay.addWidget(self.btn_download_ffmpeg)
+
         root.addWidget(self.cap_frame)
 
         # Pestañas
@@ -390,6 +394,12 @@ class RomToolkitDialog(QDialog):
     # ------------------------------------------------------------------
     # TAB 1: OPTIMIZAR Y CONVERTIR IMÁGENES
     # ------------------------------------------------------------------
+    def _on_download_ffmpeg(self) -> None:
+        from playnexus.ui.ffmpeg_dialog import FFmpegInstallDialog
+        dlg = FFmpegInstallDialog(self)
+        if dlg.exec() and hasattr(self, "_refresh_capabilities"):
+            self._refresh_capabilities()
+
     def _build_optimize_images_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)

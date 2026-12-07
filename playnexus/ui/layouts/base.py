@@ -78,7 +78,7 @@ class BaseLayout(QWidget):
 
     def render_games(self):
         """Renderiza los juegos en la interfaz del layout. Debe ser implementado por subclases."""
-        raise NotImplementedError
+        pass
 
     def select_game_by_id(self, game_id: int):
         """Selecciona visualmente el juego con el ID indicado."""

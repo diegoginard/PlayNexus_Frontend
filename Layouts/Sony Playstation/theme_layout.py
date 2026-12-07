@@ -50,6 +50,7 @@ class ThemeLayout(ConsoleThemeLayout):
     DISCART_IMAGE = LAYOUT_DIR / "discart.png"
     CARTART_IMAGE = DISCART_IMAGE
     BOXART_IMAGE = None
+    BOXART_PLACEHOLDER = False
     WHEEL_IMAGE = COMMON_DIR / "wheel" / "wheel.png"
     POINTER_IMAGE = LAYOUT_DIR / "pointers/default.png"
 

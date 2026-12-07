@@ -2131,3 +2131,16 @@ xmlconv.run.start_btn = ⚡  Convert to .pncat
 xmlconv.run.starting = Reading sources and building custom .pncat catalog...
 xmlconv.screen.horizontal = Horizontal
 xmlconv.screen.vertical = Vertical
+
+ffmpeg.dlg.title = Install FFmpeg
+ffmpeg.dlg.heading = FFmpeg is required for video and audio processing
+ffmpeg.dlg.body = PlayNexus can download FFmpeg {version} ({size}) from GitHub. The file is verified before use and will be saved to:\n{dest}
+ffmpeg.dlg.license = FFmpeg is free software under the LGPL/GPL. PlayNexus does not bundle it to keep the package lightweight; it is downloaded directly from the official release.
+ffmpeg.dlg.btn_download = Download FFmpeg
+ffmpeg.dlg.downloading = Connecting to GitHub...
+ffmpeg.dlg.error = Could not download FFmpeg:\n{error}
+ffmpeg.dlg.cancelling = Cancelling...
+settings.ffmpeg.group = 🎬 FFmpeg (On-demand download)
+settings.ffmpeg.btn_install = Download / Reinstall FFmpeg
+settings.ffmpeg.installed = Installed: {path}
+settings.ffmpeg.missing = Not installed (optional, ~79 MiB)

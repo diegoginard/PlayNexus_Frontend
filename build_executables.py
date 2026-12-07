@@ -263,6 +263,7 @@ def build():
         "--collect-submodules", "PySide6.QtMultimediaWidgets",
         "--hidden-import", "PySide6.QtMultimedia",
         "--hidden-import", "PySide6.QtMultimediaWidgets",
+        "--hidden-import", "playnexus.ui.layouts.theme_base",
         "--hidden-import", "shutil",
         "--hidden-import", "ctypes",
         "--hidden-import", "json",

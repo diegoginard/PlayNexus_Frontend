@@ -513,6 +513,7 @@ class RABatchSyncDialog(QDialog):
             idx = self.console_combo.findData(detected_cid)
             if idx >= 0:
                 self.console_combo.setCurrentIndex(idx)
+        self.console_combo.currentIndexChanged.connect(self._on_console_changed)
         form.addRow(tr("ra_dlg.console_label", "RetroAchievements Console:"), self.console_combo)
 
         opts = QHBoxLayout()
@@ -573,6 +574,15 @@ class RABatchSyncDialog(QDialog):
         btn_close.clicked.connect(self.accept)
         footer.addWidget(btn_close)
         root.addLayout(footer)
+
+    def _on_console_changed(self) -> None:
+        cid = int(self.console_combo.currentData() or 0)
+        if cid > 0:
+            for k, val_cid in SYSTEM_KEY_TO_RA_CONSOLE_ID.items():
+                if val_cid == cid:
+                    self._detected_sys_key = k
+                    break
+            self.refresh_catalog_cb.setChecked(True)
 
     def _edit_creds(self):
         RACredentialsDialog(self.db, self).exec()

@@ -153,6 +153,29 @@ def _draw_nav_icon(painter: QPainter, rect: QRectF, icon_id: str, color: QColor)
         painter.setBrush(fill_c)
         painter.drawRoundedRect(front, 2.8, 2.8)
 
+    elif icon_id == "art_studio":
+        # Pincel artístico diagonal
+        painter.save()
+        painter.translate(cx, cy)
+        painter.rotate(-40.0)
+        # Mango del pincel
+        handle = QRectF(-w * 0.08, -h * 0.34, w * 0.16, h * 0.42)
+        painter.drawRoundedRect(handle, 2.0, 2.0)
+        # Virola metálica
+        ferrule = QRectF(-w * 0.10, h * 0.08, w * 0.20, h * 0.10)
+        painter.drawRect(ferrule)
+        # Punta / cerdas del pincel
+        tip = QPainterPath()
+        tip.moveTo(-w * 0.10, h * 0.18)
+        tip.quadTo(-w * 0.12, h * 0.34, 0.0, h * 0.38)
+        tip.quadTo(w * 0.12, h * 0.34, w * 0.10, h * 0.18)
+        tip.closeSubpath()
+        fill_c = QColor(color)
+        fill_c.setAlpha(95)
+        painter.setBrush(fill_c)
+        painter.drawPath(tip)
+        painter.restore()
+
     else:  # "settings"
         # Engranaje de precisión
         r_outer = min(w, h) * 0.33

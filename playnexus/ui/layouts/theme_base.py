@@ -2053,7 +2053,7 @@ class ConsoleThemeLayout(CommonThemeLayout):
             painter.drawPixmap(QRect(draw_x, draw_y, dw, dh), pix)
 
     def _draw_boxart(self, painter: QPainter, sr: QRect):
-        box_pix = self._current_box_pixmap if self._pending_box_file else (self._pix_boxart_frame or self._current_box_pixmap)
+        box_pix = self._current_box_pixmap if self._pending_box_file else self._pix_boxart_frame
         if not box_pix or box_pix.isNull():
             return
         sx, sy, sw, sh = sr.x(), sr.y(), sr.width(), sr.height()
