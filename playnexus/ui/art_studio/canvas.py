@@ -35,6 +35,15 @@ from playnexus.services.art_studio import ArtSlot, ArtTemplate
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
+_SLOT_PALETTE = [
+    QColor(0, 212, 255, 110),   # Cian
+    QColor(255, 196, 64, 110),  # Ámbar
+    QColor(74, 222, 128, 110),  # Verde
+    QColor(244, 114, 182, 110), # Magenta
+    QColor(167, 139, 250, 110), # Violeta
+    QColor(251, 146, 60, 110),  # Naranja
+]
+
 
 def _composition_mode(blend_mode: str) -> QPainter.CompositionMode:
     if blend_mode == "multiply":
@@ -233,11 +242,13 @@ class ArtStudioCanvas(QWidget):
     def _paint_slot(self, painter: QPainter, slot: ArtSlot) -> None:
         pm = self._get_pixmap(slot.sample_image_path)
         if pm is None:
-            if not self.edit_mode:
-                return
-            # Relleno de vista previa en su z_index real para ver si queda detrás o delante del PNG
+            # Relleno de vista previa en su z_index real (en Crear Template y Usar Template)
             painter.save()
-            fill_c = QColor(0, 212, 255, 110) if slot.id == self.selected_slot_id else QColor(255, 196, 64, 90)
+            try:
+                slot_idx = next(i for i, s in enumerate(self.template.slots) if s.id == slot.id)
+            except StopIteration:
+                slot_idx = 0
+            fill_c = _SLOT_PALETTE[slot_idx % len(_SLOT_PALETTE)]
             painter.setBrush(fill_c)
             painter.setPen(Qt.PenStyle.NoPen)
             if slot.shape == "quad" and len(slot.points) >= 4:
@@ -473,7 +484,7 @@ class ArtStudioCanvas(QWidget):
             return
 
         sel = self._find_slot(self.selected_slot_id)
-        if sel is not None:
+        if sel is not None and not sel.locked:
             h_idx = self._hit_test_handle(canvas_pt, sel)
             if h_idx >= 0:
                 self.push_undo()
@@ -487,10 +498,11 @@ class ArtStudioCanvas(QWidget):
         if hit is not None:
             self.selected_slot_id = hit.id
             self.slot_selected.emit(hit.id)
-            self.push_undo()
-            self._drag_mode = "move_slot"
-            self._drag_start_canvas = canvas_pt
-            self._drag_start_points = [list(p) for p in hit.points]
+            if not hit.locked:
+                self.push_undo()
+                self._drag_mode = "move_slot"
+                self._drag_start_canvas = canvas_pt
+                self._drag_start_points = [list(p) for p in hit.points]
             self.update()
         else:
             self._drag_mode = "pan"

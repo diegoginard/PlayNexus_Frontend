@@ -1407,7 +1407,7 @@ class ConsoleThemeLayout(CommonThemeLayout):
     BOXART_END_Y: float | None = None
     BOXART_SLIDE_OFFSET_X: float | None = None
     BOXART_DURATION = 400
-    BOXART_PLACEHOLDER = True
+    BOXART_PLACEHOLDER = False
 
     # Avatar, consola y logotipo
     AVATAR_SCALE = 1.0

@@ -57,6 +57,7 @@ class ArtSlot:
     opacity: float = 1.0
     blend_mode: str = "normal"
     use_template_alpha_mask: bool = False
+    locked: bool = False
     sample_image_path: str = ""
 
     def to_dict(self) -> dict:

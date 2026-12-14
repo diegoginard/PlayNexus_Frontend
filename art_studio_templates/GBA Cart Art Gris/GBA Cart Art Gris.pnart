@@ -1,0 +1,48 @@
+{
+  "name": "GBA cart art gris",
+  "canvas_width": 600,
+  "canvas_height": 355,
+  "template_image_path": "art_studio_templates\\GBA cart art gris\\template.png",
+  "template_z_index": 10,
+  "template_opacity": 1.0,
+  "template_blend_mode": "normal",
+  "target_media_type": "boxart",
+  "slots": [
+    {
+      "id": "6c2d18ed",
+      "name": "Portada",
+      "shape": "quad",
+      "points": [
+        [
+          79.0,
+          77.3
+        ],
+        [
+          523.2,
+          78.4
+        ],
+        [
+          524.3,
+          310.0
+        ],
+        [
+          80.1,
+          310.0
+        ]
+      ],
+      "outer_radius": 250.0,
+      "inner_radius": 45.0,
+      "corner_radius": 24.0,
+      "fit_mode": "cover",
+      "inner_zoom": 1.0,
+      "inner_offset_x": 0.0,
+      "inner_offset_y": 0.0,
+      "z_index": 0,
+      "opacity": 1.0,
+      "blend_mode": "normal",
+      "use_template_alpha_mask": false,
+      "locked": false,
+      "sample_image_path": ""
+    }
+  ]
+}

@@ -1517,7 +1517,6 @@ class RomManagerWidget(QWidget):
         for btn in (
             self.btn_scan,
             self.btn_scrape,
-            self.btn_scraper_cfg,
             self.btn_toolkit,
             self.btn_export,
         ):
@@ -2399,7 +2398,7 @@ class RomManagerWidget(QWidget):
         elif act_scrape_single and chosen == act_scrape_single:
             self._open_single_rom_scrape(rom.game_id)
         elif act_art_studio and chosen == act_art_studio:
-            self._send_to_art_studio(rom, slot.spec_key if slot else None)
+            self._send_to_art_studio(rom, getattr(slot, "key", None) if slot else None)
         elif act_ra_single and chosen == act_ra_single:
             self._open_ra_single(rom.game_id)
         elif act_manual and chosen == act_manual:

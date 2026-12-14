@@ -6,7 +6,7 @@
   "template_z_index": 10,
   "template_opacity": 1.0,
   "template_blend_mode": "normal",
-  "target_media_type": "boxart",
+  "target_media_type": "cartart",
   "slots": [
     {
       "id": "c07699a6",
@@ -14,20 +14,20 @@
       "shape": "quad",
       "points": [
         [
-          92.5,
-          9.1
+          94.8,
+          8.6
         ],
         [
           506.6,
           8.8
         ],
         [
-          508.9,
-          351.6
+          506.4,
+          350.5
         ],
         [
-          90.2,
-          352.8
+          92.6,
+          349.5
         ]
       ],
       "outer_radius": 250.0,
@@ -41,6 +41,7 @@
       "opacity": 1.0,
       "blend_mode": "normal",
       "use_template_alpha_mask": false,
+      "locked": true,
       "sample_image_path": ""
     }
   ]

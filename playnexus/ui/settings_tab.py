@@ -833,16 +833,85 @@ class SystemSettingsWidget(QWidget):
         self.ed_acc_ss_user = QLineEdit(ss_cfg.ss_ssid)
         self.ed_acc_ss_pass = QLineEdit(ss_cfg.ss_sspassword)
         self.ed_acc_ss_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_acc_ss_devid = QLineEdit(ss_cfg.ss_devid)
+        self.ed_acc_ss_devpass = QLineEdit(ss_cfg.ss_devpassword)
+        self.ed_acc_ss_devpass.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_acc_ss_debugpass = QLineEdit(ss_cfg.ss_devdebugpassword)
+        self.ed_acc_ss_debugpass.setEchoMode(QLineEdit.EchoMode.Password)
+        self.lbl_acc_ss_status = QLabel("")
+        row_ss_btns = QHBoxLayout()
+        btn_test_ss = QPushButton(tr("settings.accounts.test_ss", "🔌 Probar Conexión"))
         btn_save_ss = QPushButton(tr("settings.accounts.save_ss", "Guardar ScreenScraper"))
+        btn_cfg_ss = QPushButton(tr("settings.accounts.cfg_ss", "⚙ Opciones de Scraper…"))
+
+        for ed in (self.ed_acc_ss_user, self.ed_acc_ss_pass, self.ed_acc_ss_devid, self.ed_acc_ss_devpass, self.ed_acc_ss_debugpass):
+            ed.textChanged.connect(lambda *_: self.lbl_acc_ss_status.setText(""))
+
+        def _test_ss_acc():
+            import json
+            import urllib.parse
+            import urllib.request
+            ss_cfg.ss_ssid = self.ed_acc_ss_user.text().strip()
+            ss_cfg.ss_sspassword = self.ed_acc_ss_pass.text()
+            ss_cfg.ss_devid = self.ed_acc_ss_devid.text().strip()
+            ss_cfg.ss_devpassword = self.ed_acc_ss_devpass.text()
+            ss_cfg.ss_devdebugpassword = self.ed_acc_ss_debugpass.text()
+            if not ss_cfg.ss_ssid or not ss_cfg.ss_sspassword:
+                self.lbl_acc_ss_status.setText("❌ Ingresá usuario y contraseña")
+                self.lbl_acc_ss_status.setStyleSheet("color: #f87171; font-weight: 600;")
+                return
+            try:
+                params = {
+                    "devid": ss_cfg.resolved_ss_devid() if hasattr(ss_cfg, "resolved_ss_devid") else ss_cfg.ss_devid,
+                    "devpassword": ss_cfg.resolved_ss_devpassword() if hasattr(ss_cfg, "resolved_ss_devpassword") else ss_cfg.ss_devpassword,
+                    "softname": "PlayNexus",
+                    "output": "json",
+                    "ssid": ss_cfg.ss_ssid,
+                    "sspassword": ss_cfg.ss_sspassword,
+                }
+                url = "https://api.screenscraper.fr/api2/ssuserInfos.php?" + urllib.parse.urlencode(params)
+                req = urllib.request.Request(url, headers={"User-Agent": "PlayNexus-Frontend"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                ssuser = (data.get("response") or {}).get("ssuser") or {}
+                if ssuser.get("id"):
+                    ok, msg = True, f"Conectado como {ssuser.get('id')}"
+                else:
+                    ok, msg = False, "Credenciales inválidas"
+            except Exception as exc:
+                ok, msg = False, str(exc)
+            if ok:
+                self.lbl_acc_ss_status.setText(f"✅ {msg}")
+                self.lbl_acc_ss_status.setStyleSheet("color: #4ade80; font-weight: 600;")
+            else:
+                self.lbl_acc_ss_status.setText(f"❌ {msg}")
+                self.lbl_acc_ss_status.setStyleSheet("color: #f87171; font-weight: 600;")
+
+        def _open_ss_cfg():
+            from playnexus.ui.scraper_dialogs import ScraperSettingsDialog
+            ScraperSettingsDialog(self.db, self).exec()
+
+        btn_test_ss.clicked.connect(_test_ss_acc)
+        btn_cfg_ss.clicked.connect(_open_ss_cfg)
         btn_save_ss.clicked.connect(lambda: (
             setattr(ss_cfg, "ss_ssid", self.ed_acc_ss_user.text().strip()),
             setattr(ss_cfg, "ss_sspassword", self.ed_acc_ss_pass.text()),
+            setattr(ss_cfg, "ss_devid", self.ed_acc_ss_devid.text().strip()),
+            setattr(ss_cfg, "ss_devpassword", self.ed_acc_ss_devpass.text()),
+            setattr(ss_cfg, "ss_devdebugpassword", self.ed_acc_ss_debugpass.text()),
             save_scraper_config(self.db, ss_cfg),
             QMessageBox.information(self, "ScreenScraper", tr("settings.accounts.saved", "Credenciales guardadas.")),
         ))
+        row_ss_btns.addWidget(btn_test_ss)
+        row_ss_btns.addWidget(btn_save_ss)
+        row_ss_btns.addWidget(btn_cfg_ss)
         form_ss.addRow(tr("settings.accounts.user", "Usuario:"), self.ed_acc_ss_user)
         form_ss.addRow(tr("settings.accounts.password", "Contraseña:"), self.ed_acc_ss_pass)
-        form_ss.addRow("", btn_save_ss)
+        form_ss.addRow("Dev ID:", self.ed_acc_ss_devid)
+        form_ss.addRow("Dev Password:", self.ed_acc_ss_devpass)
+        form_ss.addRow("Dev Debug Password:", self.ed_acc_ss_debugpass)
+        form_ss.addRow("", row_ss_btns)
+        form_ss.addRow("", self.lbl_acc_ss_status)
         page_acc_layout.addWidget(grp_ss)
 
         ra_cfg = load_ra_config(self.db)
@@ -875,14 +944,32 @@ class SystemSettingsWidget(QWidget):
             if u:
                 QDesktopServices.openUrl(QUrl(f"https://retroachievements.org/user/{u}"))
 
+        self.lbl_acc_ra_status = QLabel("")
+
+        for ed in (self.ed_acc_ra_user, self.ed_acc_ra_key):
+            ed.textChanged.connect(lambda *_: self.lbl_acc_ra_status.setText(""))
+
         def _test_ra_acc():
-            ok, msg = RetroAchievementsClient().test_connection(
-                self.ed_acc_ra_user.text().strip(), self.ed_acc_ra_key.text().strip()
-            )
+            from playnexus.services.retroachievements import RAConfig
+            u = self.ed_acc_ra_user.text().strip()
+            k = self.ed_acc_ra_key.text().strip()
+            if not u or not k:
+                self.lbl_acc_ra_status.setText("❌ Ingresá Usuario RA y Web API Key")
+                self.lbl_acc_ra_status.setStyleSheet("color: #f87171; font-weight: 600;")
+                return
+            try:
+                client = RetroAchievementsClient(self.db, config=RAConfig(username=u, api_key=k))
+                info = client.test_credentials()
+                ok = bool(info)
+                msg = f"Conectado como {info.get('User', u)}" if ok else "Credenciales inválidas"
+            except Exception as exc:
+                ok, msg = False, str(exc)
             if ok:
-                QMessageBox.information(self, "RetroAchievements", msg or "OK")
+                self.lbl_acc_ra_status.setText(f"✅ {msg}")
+                self.lbl_acc_ra_status.setStyleSheet("color: #4ade80; font-weight: 600;")
             else:
-                QMessageBox.warning(self, "RetroAchievements", msg or "Error")
+                self.lbl_acc_ra_status.setText(f"❌ {msg}")
+                self.lbl_acc_ra_status.setStyleSheet("color: #f87171; font-weight: 600;")
 
         def _save_ra_acc():
             self.db.set_setting("ra_enabled", "1" if self.chk_acc_ra_enabled.isChecked() else "0")
@@ -904,8 +991,19 @@ class SystemSettingsWidget(QWidget):
         form_ra.addRow("", self.chk_acc_ra_enabled)
         form_ra.addRow(tr("settings.accounts.ra_user", "Usuario RA:"), self.ed_acc_ra_user)
         form_ra.addRow("Web API Key:", self.ed_acc_ra_key)
+        lbl_ra_hint = QLabel(
+            tr(
+                "settings.accounts.ra_key_hint",
+                "¿Dónde conseguir tu Web API Key? Entrá a retroachievements.org → Settings → Keys → Web API Key "
+                "(es un código de ~32 caracteres, no tu contraseña).",
+            )
+        )
+        lbl_ra_hint.setWordWrap(True)
+        lbl_ra_hint.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        form_ra.addRow("", lbl_ra_hint)
         form_ra.addRow("", self.chk_acc_ra_badges)
         form_ra.addRow("", row_ra_btns)
+        form_ra.addRow("", self.lbl_acc_ra_status)
         page_acc_layout.addWidget(grp_ra)
 
         page_acc_layout.addStretch(1)

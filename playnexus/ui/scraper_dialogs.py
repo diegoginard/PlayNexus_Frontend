@@ -301,6 +301,8 @@ class ScraperSettingsDialog(QDialog):
         ss_note.setMinimumWidth(0)
         ss_note.setStyleSheet("color: #94a3b8; font-size: 8.5pt;")
         ss_vbox.addWidget(ss_note)
+        if ss_vbox.parentWidget() is not None:
+            ss_vbox.parentWidget().setVisible(False)
 
         ss_form = QFormLayout()
         ss_form.setSpacing(6)
@@ -1293,6 +1295,7 @@ class SingleRomScrapeDialog(QDialog):
         self.btn_cfg = QPushButton(tr("scraper_dlg.btn_account", "⚙ Account"))
         self.btn_cfg.setToolTip(tr("scraper_dlg.tip_account", "Configure ScreenScraper username, password, and options"))
         self.btn_cfg.clicked.connect(self._open_settings)
+        self.btn_cfg.setVisible(False)
 
         self.btn_search = QPushButton(tr("scraper_dlg.btn_search", "🔎 Search"))
         self.btn_search.setObjectName("primary")

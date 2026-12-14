@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QSize, Qt, QThread, Signal
 from PySide6.QtGui import QImageReader
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -127,14 +127,20 @@ class ArtStudioWidget(QWidget):
         left_lay.setContentsMargins(4, 4, 4, 4)
         left_lay.setSpacing(6)
 
-        left_lay.addWidget(QLabel("<b>Templates (.pnart)</b>"))
+        hdr_tpl = QHBoxLayout()
+        hdr_tpl.addWidget(QLabel("<b>Templates (.pnart)</b>"), 1)
+        btn_new_tpl = QPushButton("+ Nuevo Template")
+        btn_new_tpl.clicked.connect(self._on_new_template)
+        hdr_tpl.addWidget(btn_new_tpl)
+        left_lay.addLayout(hdr_tpl)
+
         self.tpl_list = QListWidget()
         self.tpl_list.itemDoubleClicked.connect(self._on_load_selected_template)
         left_lay.addWidget(self.tpl_list, 1)
 
-        btn_new_tpl = QPushButton("Nuevo desde PNG...")
-        btn_new_tpl.clicked.connect(self._on_new_from_png)
-        left_lay.addWidget(btn_new_tpl)
+        btn_import_tpl = QPushButton("Importar Imagen de Template...")
+        btn_import_tpl.clicked.connect(self._on_import_template_png)
+        left_lay.addWidget(btn_import_tpl)
 
         row_tpl = QHBoxLayout()
         btn_save_tpl = QPushButton("Guardar")
@@ -215,7 +221,11 @@ class ArtStudioWidget(QWidget):
         grp_slots = QGroupBox("Capas (Arriba = Delante)")
         slots_lay = QVBoxLayout(grp_slots)
         self.slot_list = QListWidget()
-        self.slot_list.setMaximumHeight(140)
+        self.slot_list.setMaximumHeight(150)
+        self.slot_list.setStyleSheet(
+            "QListWidget::item { padding: 1px; border: none; } "
+            "QListWidget::item:selected { background: rgba(56, 189, 248, 45); border: none; border-radius: 4px; }"
+        )
         self.slot_list.currentRowChanged.connect(self._on_slot_row_changed)
         slots_lay.addWidget(self.slot_list)
 
@@ -251,10 +261,7 @@ class ArtStudioWidget(QWidget):
         row_slot_btns = QHBoxLayout()
         btn_load_img = QPushButton("Imagen de Prueba...")
         btn_load_img.clicked.connect(lambda: self._on_load_slot_image(self.canvas))
-        btn_del_slot = QPushButton("Quitar Zona")
-        btn_del_slot.clicked.connect(self._on_delete_slot)
         row_slot_btns.addWidget(btn_load_img)
-        row_slot_btns.addWidget(btn_del_slot)
         slots_lay.addLayout(row_slot_btns)
         right_lay.addWidget(grp_slots, 1)
 
@@ -377,9 +384,26 @@ class ArtStudioWidget(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole, str(p))
                 lst.addItem(item)
 
-    def _on_new_from_png(self) -> None:
+    def _on_new_template(self) -> None:
+        name, ok = QInputDialog.getText(self, "Nuevo Template", "Nombre del template:")
+        if not ok or not name.strip():
+            return
+        clean_name = name.strip()
+        tpl = ArtTemplate(name=clean_name, canvas_width=1000, canvas_height=1000, template_z_index=10)
+        tpl_dir = _TEMPLATES_DIR / clean_name
+        tpl_dir.mkdir(parents=True, exist_ok=True)
+        tpl.save_json(tpl_dir / f"{clean_name}.pnart")
+        self.canvas.set_template(tpl)
+        self.refresh_templates_list()
+        for i in range(self.tpl_list.count()):
+            if self.tpl_list.item(i).text() == clean_name:
+                self.tpl_list.setCurrentRow(i)
+                break
+        self._sync_ui_from_template()
+
+    def _on_import_template_png(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Seleccionar imagen de Template", "", "Imágenes (*.png *.webp *.jpg *.jpeg)"
+            self, "Importar imagen de Template", "", "Imágenes (*.png *.webp *.jpg *.jpeg)"
         )
         if path:
             self._load_template_image(path)
@@ -498,15 +522,33 @@ class ArtStudioWidget(QWidget):
         self._sync_ui_from_template()
         self.canvas.update()
 
-    def _on_delete_slot(self) -> None:
-        sid = self.canvas.selected_slot_id
-        if not sid:
-            return
+    def _delete_template_image(self) -> None:
+        self.canvas.push_undo()
+        self.canvas.template.template_image_path = ""
+        self._sync_ui_from_template()
+        self.canvas.update()
+
+    def _clear_slot_sample_image(self, sid: str) -> None:
+        s = self.canvas._find_slot(sid)
+        if s is not None:
+            self.canvas.push_undo()
+            s.sample_image_path = ""
+            self._sync_ui_from_template()
+            self.canvas.update()
+
+    def _delete_slot_by_id(self, sid: str) -> None:
         self.canvas.push_undo()
         self.canvas.template.slots = [s for s in self.canvas.template.slots if s.id != sid]
         self.canvas.selected_slot_id = self.canvas.template.slots[0].id if self.canvas.template.slots else None
         self._sync_ui_from_template()
         self.canvas.update()
+
+    def _toggle_slot_lock(self, sid: str, locked: bool) -> None:
+        s = self.canvas._find_slot(sid)
+        if s is not None:
+            s.locked = bool(locked)
+            self._sync_ui_from_template()
+            self.canvas.update()
 
     def _on_load_slot_image(self, target_canvas: ArtStudioCanvas) -> None:
         slot = target_canvas._find_slot(target_canvas.selected_slot_id)
@@ -589,16 +631,62 @@ class ArtStudioWidget(QWidget):
             sel_row = -1
             for i, (kind, ident) in enumerate(self._layered_items()):
                 if kind == "template":
-                    it = QListWidgetItem("🖼️ Template PNG")
+                    if not tpl.template_image_path:
+                        continue
+                    it = QListWidgetItem()
                     it.setData(Qt.ItemDataRole.UserRole, ("template", "__template__"))
                     self.slot_list.addItem(it)
+                    row_w = QWidget()
+                    row_w.setMinimumHeight(30)
+                    row_l = QHBoxLayout(row_w)
+                    row_l.setContentsMargins(6, 2, 4, 2)
+                    row_l.setSpacing(4)
+                    row_l.addWidget(QLabel("🖼️ Template PNG"), 1)
+                    btn_del_tpl = QPushButton("🗑")
+                    btn_del_tpl.setFixedSize(26, 24)
+                    btn_del_tpl.setStyleSheet("padding: 0px; font-size: 13px;")
+                    btn_del_tpl.setToolTip("Quitar imagen del template")
+                    btn_del_tpl.clicked.connect(self._delete_template_image)
+                    row_l.addWidget(btn_del_tpl)
+                    it.setSizeHint(QSize(0, 32))
+                    self.slot_list.setItemWidget(it, row_w)
                 else:
                     s = self.canvas._find_slot(ident)
                     if s is None:
                         continue
-                    it = QListWidgetItem(f"{s.name} ({s.shape})")
+                    it = QListWidgetItem()
                     it.setData(Qt.ItemDataRole.UserRole, ("slot", s.id))
                     self.slot_list.addItem(it)
+                    row_w = QWidget()
+                    row_w.setMinimumHeight(30)
+                    row_l = QHBoxLayout(row_w)
+                    row_l.setContentsMargins(6, 2, 4, 2)
+                    row_l.setSpacing(4)
+                    lbl = QLabel(f"{s.name} ({s.shape})")
+                    btn_lock = QPushButton("🔒" if s.locked else "🔓")
+                    btn_lock.setCheckable(True)
+                    btn_lock.setChecked(s.locked)
+                    btn_lock.setFixedSize(26, 24)
+                    btn_lock.setStyleSheet("padding: 0px; font-size: 13px;")
+                    btn_lock.setToolTip("Bloquear / desbloquear esquinas")
+                    btn_lock.toggled.connect(lambda chk, sid=s.id: self._toggle_slot_lock(sid, chk))
+                    btn_del = QPushButton("🗑")
+                    btn_del.setFixedSize(26, 24)
+                    btn_del.setStyleSheet("padding: 0px; font-size: 13px;")
+                    btn_del.setToolTip("Eliminar capa")
+                    btn_del.clicked.connect(lambda _=False, sid=s.id: self._delete_slot_by_id(sid))
+                    row_l.addWidget(lbl, 1)
+                    if s.sample_image_path:
+                        btn_clear_img = QPushButton("🖼✕")
+                        btn_clear_img.setFixedSize(30, 24)
+                        btn_clear_img.setStyleSheet("padding: 0px; font-size: 11px;")
+                        btn_clear_img.setToolTip(f"Quitar imagen de prueba ({Path(s.sample_image_path).name})")
+                        btn_clear_img.clicked.connect(lambda _=False, sid=s.id: self._clear_slot_sample_image(sid))
+                        row_l.addWidget(btn_clear_img)
+                    row_l.addWidget(btn_lock)
+                    row_l.addWidget(btn_del)
+                    it.setSizeHint(QSize(0, 32))
+                    self.slot_list.setItemWidget(it, row_w)
                     if s.id == self.canvas.selected_slot_id:
                         sel_row = i
             if sel_row >= 0:

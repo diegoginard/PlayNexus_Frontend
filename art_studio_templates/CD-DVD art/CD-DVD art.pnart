@@ -1,0 +1,36 @@
+{
+  "name": "CD-DVD art",
+  "canvas_width": 600,
+  "canvas_height": 600,
+  "template_image_path": "",
+  "template_z_index": 10,
+  "template_opacity": 1.0,
+  "template_blend_mode": "normal",
+  "target_media_type": "boxart",
+  "slots": [
+    {
+      "id": "bb19e3a8",
+      "name": "Disco 1",
+      "shape": "disc",
+      "points": [
+        [
+          300.0,
+          300.0
+        ]
+      ],
+      "outer_radius": 294.3,
+      "inner_radius": 44.0,
+      "corner_radius": 24.0,
+      "fit_mode": "cover",
+      "inner_zoom": 1.0,
+      "inner_offset_x": 0.0,
+      "inner_offset_y": 0.0,
+      "z_index": 20,
+      "opacity": 1.0,
+      "blend_mode": "normal",
+      "use_template_alpha_mask": false,
+      "locked": false,
+      "sample_image_path": ""
+    }
+  ]
+}
