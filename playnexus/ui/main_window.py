@@ -96,6 +96,11 @@ QPushButton:hover {
     background-color: #38415a;
     border-color: #4b5777;
 }
+QPushButton:disabled, QPushButton#primary:disabled, QPushButton#danger:disabled {
+    background-color: #161822;
+    color: #525870;
+    border-color: #232636;
+}
 QPushButton#primary {
     background-color: #5d48d9;
     border: 1px solid #715ee3;

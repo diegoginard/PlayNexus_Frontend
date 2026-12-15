@@ -2,7 +2,7 @@
   "name": "Sega Genesis Cart usa",
   "canvas_width": 600,
   "canvas_height": 407,
-  "template_image_path": "art_studio_templates\\Sega Genesis Cart usa\\template.png",
+  "template_image_path": "art_studio_templates\\Sega Genesis\\Sega Genesis Cart usa\\template.png",
   "template_z_index": 10,
   "template_opacity": 1.0,
   "template_blend_mode": "normal",

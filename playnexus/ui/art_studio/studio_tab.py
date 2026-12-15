@@ -16,6 +16,7 @@ from typing import Optional
 from PySide6.QtCore import QSize, Qt, QThread, Signal
 from PySide6.QtGui import QImageReader
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -28,11 +29,14 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QProgressDialog,
     QPushButton,
     QSplitter,
     QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -49,6 +53,47 @@ from playnexus.ui.art_studio.canvas import ArtStudioCanvas
 
 
 _TEMPLATES_DIR = Path("art_studio_templates")
+
+
+class _TemplateTreeWidget(QTreeWidget):
+    """Árbol de carpetas y templates con Drag & Drop para mover templates."""
+
+    template_moved = Signal(str, str)  # (pnart_path, target_folder_name)
+
+    def __init__(self, allow_drag: bool = True, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setHeaderHidden(True)
+        if allow_drag:
+            self.setDragEnabled(True)
+            self.setAcceptDrops(True)
+            self.setDropIndicatorShown(True)
+            self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        dragged = self.currentItem()
+        if dragged is None:
+            event.ignore()
+            return
+        data = dragged.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple) or data[0] != "template":
+            event.ignore()
+            return
+        pnart_path = data[1]
+
+        target_item = self.itemAt(event.position().toPoint())
+        target_folder = ""
+        if target_item is not None:
+            tdata = target_item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(tdata, tuple):
+                if tdata[0] == "folder":
+                    target_folder = tdata[1]
+                elif tdata[0] == "template" and target_item.parent() is not None:
+                    pdata = target_item.parent().data(0, Qt.ItemDataRole.UserRole)
+                    if isinstance(pdata, tuple) and pdata[0] == "folder":
+                        target_folder = pdata[1]
+
+        event.ignore()
+        self.template_moved.emit(pnart_path, target_folder)
 
 
 class _BatchWorker(QThread):
@@ -92,7 +137,9 @@ class ArtStudioWidget(QWidget):
         super().__init__(parent)
         self.db = db
         self._syncing_ui = False
+        self._is_dirty = False
         self._batch_worker: Optional[_BatchWorker] = None
+        self._current_pnart_path: Optional[Path] = None
 
         self._build_ui()
         self.refresh_templates_list()
@@ -128,31 +175,43 @@ class ArtStudioWidget(QWidget):
         left_lay.setSpacing(6)
 
         hdr_tpl = QHBoxLayout()
-        hdr_tpl.addWidget(QLabel("<b>Templates (.pnart)</b>"), 1)
-        btn_new_tpl = QPushButton("+ Nuevo Template")
+        hdr_tpl.addWidget(QLabel("<b>Templates</b>"), 1)
+        btn_new_folder = QPushButton("📁+")
+        btn_new_folder.setFixedSize(32, 26)
+        btn_new_folder.setStyleSheet("padding: 0px;")
+        btn_new_folder.setToolTip("Nueva Carpeta")
+        btn_new_folder.clicked.connect(self._on_new_folder)
+        btn_new_tpl = QPushButton("+ Nuevo")
         btn_new_tpl.clicked.connect(self._on_new_template)
+        hdr_tpl.addWidget(btn_new_folder)
         hdr_tpl.addWidget(btn_new_tpl)
         left_lay.addLayout(hdr_tpl)
 
-        self.tpl_list = QListWidget()
+        self.tpl_list = _TemplateTreeWidget(allow_drag=True)
         self.tpl_list.itemDoubleClicked.connect(self._on_load_selected_template)
+        self.tpl_list.template_moved.connect(self._move_template_to_folder)
+        self.tpl_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tpl_list.customContextMenuRequested.connect(self._on_tpl_context_menu)
         left_lay.addWidget(self.tpl_list, 1)
 
-        btn_import_tpl = QPushButton("Importar Imagen de Template...")
-        btn_import_tpl.clicked.connect(self._on_import_template_png)
-        left_lay.addWidget(btn_import_tpl)
-
         row_tpl = QHBoxLayout()
-        btn_save_tpl = QPushButton("Guardar")
-        btn_save_tpl.clicked.connect(self._on_save_template)
-        btn_del_tpl = QPushButton("Eliminar")
+        self.btn_edit_tpl = QPushButton("✏️ Editar")
+        self.btn_edit_tpl.clicked.connect(self._on_edit_selected_template)
+        self.btn_save_tpl = QPushButton("💾 Guardar")
+        self.btn_save_tpl.clicked.connect(self._on_save_template)
+        btn_del_tpl = QPushButton("🗑 Eliminar")
         btn_del_tpl.clicked.connect(self._on_delete_template)
-        row_tpl.addWidget(btn_save_tpl)
+        row_tpl.addWidget(self.btn_edit_tpl)
+        row_tpl.addWidget(self.btn_save_tpl)
         row_tpl.addWidget(btn_del_tpl)
         left_lay.addLayout(row_tpl)
 
-        grp_add = QGroupBox("Agregar Zona")
-        add_lay = QVBoxLayout(grp_add)
+        self.btn_import_tpl = QPushButton("🖼️ Importar Imagen de Template...")
+        self.btn_import_tpl.clicked.connect(self._on_import_template_png)
+        left_lay.addWidget(self.btn_import_tpl)
+
+        self.grp_add = QGroupBox("Agregar Zona")
+        add_lay = QVBoxLayout(self.grp_add)
         btn_add_quad = QPushButton("+ Quad (4 esquinas)")
         btn_add_quad.clicked.connect(lambda: self._add_slot("quad"))
         btn_add_disc = QPushButton("+ Disco / CD")
@@ -162,7 +221,7 @@ class ArtStudioWidget(QWidget):
         add_lay.addWidget(btn_add_quad)
         add_lay.addWidget(btn_add_disc)
         add_lay.addWidget(btn_add_rr)
-        left_lay.addWidget(grp_add)
+        left_lay.addWidget(self.grp_add)
 
         # Centro: Toolbar limpia + Canvas de edición
         center = QWidget()
@@ -193,6 +252,7 @@ class ArtStudioWidget(QWidget):
         self.canvas = ArtStudioCanvas()
         self.canvas.edit_mode = True
         self.canvas.slot_selected.connect(self._on_canvas_slot_selected)
+        self.canvas.slot_modified.connect(lambda *_: self._mark_dirty())
         self.canvas.image_dropped_on_slot.connect(self._on_image_dropped_on_slot)
         self.canvas.template_image_dropped.connect(self._load_template_image)
         center_lay.addWidget(self.canvas, 1)
@@ -203,8 +263,8 @@ class ArtStudioWidget(QWidget):
         right_lay.setContentsMargins(4, 4, 4, 4)
         right_lay.setSpacing(8)
 
-        grp_tpl = QGroupBox("Template")
-        form_tpl = QFormLayout(grp_tpl)
+        self.grp_tpl = QGroupBox("Template")
+        form_tpl = QFormLayout(self.grp_tpl)
         self.ed_tpl_name = QLineEdit()
         self.ed_tpl_name.editingFinished.connect(self._apply_tpl_props)
         self.cb_target_media = QComboBox()
@@ -216,10 +276,10 @@ class ArtStudioWidget(QWidget):
         form_tpl.addRow("Nombre:", self.ed_tpl_name)
         form_tpl.addRow("Tipo salida:", self.cb_target_media)
         form_tpl.addRow("Fusión:", self.cb_tpl_blend)
-        right_lay.addWidget(grp_tpl)
+        right_lay.addWidget(self.grp_tpl)
 
-        grp_slots = QGroupBox("Capas (Arriba = Delante)")
-        slots_lay = QVBoxLayout(grp_slots)
+        self.grp_slots = QGroupBox("Capas (Arriba = Delante)")
+        slots_lay = QVBoxLayout(self.grp_slots)
         self.slot_list = QListWidget()
         self.slot_list.setMaximumHeight(150)
         self.slot_list.setStyleSheet(
@@ -263,7 +323,7 @@ class ArtStudioWidget(QWidget):
         btn_load_img.clicked.connect(lambda: self._on_load_slot_image(self.canvas))
         row_slot_btns.addWidget(btn_load_img)
         slots_lay.addLayout(row_slot_btns)
-        right_lay.addWidget(grp_slots, 1)
+        right_lay.addWidget(self.grp_slots, 1)
 
         splitter.addWidget(left)
         splitter.addWidget(center)
@@ -288,7 +348,7 @@ class ArtStudioWidget(QWidget):
         left_lay.setContentsMargins(4, 4, 4, 4)
         left_lay.setSpacing(6)
         left_lay.addWidget(QLabel("<b>Elegir Template</b>"))
-        self.gen_tpl_list = QListWidget()
+        self.gen_tpl_list = _TemplateTreeWidget(allow_drag=False)
         self.gen_tpl_list.itemClicked.connect(self._on_gen_select_template)
         left_lay.addWidget(self.gen_tpl_list, 1)
 
@@ -377,12 +437,113 @@ class ArtStudioWidget(QWidget):
         self.gen_tpl_list.clear()
         if not _TEMPLATES_DIR.is_dir():
             return
-        found = list(_TEMPLATES_DIR.glob("*.pnart")) + list(_TEMPLATES_DIR.glob("*/*.pnart"))
-        for p in sorted(found, key=lambda x: x.stem.lower()):
-            for lst in (self.tpl_list, self.gen_tpl_list):
-                item = QListWidgetItem(p.stem)
-                item.setData(Qt.ItemDataRole.UserRole, str(p))
-                lst.addItem(item)
+
+        # Detectar carpetas de agrupación (subdirectorios que NO contienen directamente un .pnart)
+        folders: dict[str, list[Path]] = {}
+        root_templates: list[Path] = []
+        for entry in sorted(_TEMPLATES_DIR.iterdir(), key=lambda x: x.name.lower()):
+            if not entry.is_dir():
+                if entry.suffix == ".pnart":
+                    root_templates.append(entry)
+                continue
+            direct_pnart = list(entry.glob("*.pnart"))
+            if direct_pnart:
+                root_templates.extend(direct_pnart)
+            else:
+                sub_pnarts = sorted(entry.glob("*/*.pnart"), key=lambda x: x.stem.lower())
+                folders[entry.name] = sub_pnarts
+
+        for tree in (self.tpl_list, self.gen_tpl_list):
+            for fname, pnarts in folders.items():
+                f_item = QTreeWidgetItem(tree, [f"📁 {fname}"])
+                f_item.setData(0, Qt.ItemDataRole.UserRole, ("folder", fname))
+                for p in pnarts:
+                    t_item = QTreeWidgetItem(f_item, [p.stem])
+                    t_item.setData(0, Qt.ItemDataRole.UserRole, ("template", str(p)))
+                f_item.setExpanded(True)
+            for p in root_templates:
+                t_item = QTreeWidgetItem(tree, [p.stem])
+                t_item.setData(0, Qt.ItemDataRole.UserRole, ("template", str(p)))
+
+    def _on_new_folder(self) -> None:
+        name, ok = QInputDialog.getText(self, "Nueva Carpeta", "Nombre de la carpeta:")
+        if not ok or not name.strip():
+            return
+        (_TEMPLATES_DIR / name.strip()).mkdir(parents=True, exist_ok=True)
+        self.refresh_templates_list()
+
+    def _selected_folder_name(self) -> str:
+        item = self.tpl_list.currentItem()
+        if item is None:
+            return ""
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(data, tuple):
+            if data[0] == "folder":
+                return data[1]
+            if data[0] == "template" and item.parent() is not None:
+                pdata = item.parent().data(0, Qt.ItemDataRole.UserRole)
+                if isinstance(pdata, tuple) and pdata[0] == "folder":
+                    return pdata[1]
+        return ""
+
+    def _move_template_to_folder(self, pnart_path: str, target_folder: str) -> None:
+        src_pnart = Path(pnart_path)
+        if not src_pnart.is_file():
+            return
+        src_tpl_dir = src_pnart.parent
+        base_dest = (_TEMPLATES_DIR / target_folder) if target_folder else _TEMPLATES_DIR
+        base_dest.mkdir(parents=True, exist_ok=True)
+        dst_tpl_dir = base_dest / src_tpl_dir.name
+        if src_tpl_dir.resolve() == dst_tpl_dir.resolve():
+            return
+        shutil.move(str(src_tpl_dir), str(dst_tpl_dir))
+        moved_pnart = dst_tpl_dir / src_pnart.name
+        if moved_pnart.is_file():
+            tpl = ArtTemplate.load_json(moved_pnart)
+            if tpl.template_image_path:
+                img_name = Path(tpl.template_image_path).name
+                cand = dst_tpl_dir / img_name
+                if cand.is_file():
+                    tpl.template_image_path = str(cand)
+                    tpl.save_json(moved_pnart)
+        self.refresh_templates_list()
+
+    def _on_tpl_context_menu(self, pos) -> None:
+        item = self.tpl_list.itemAt(pos)
+        if item is None:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple) or data[0] != "template":
+            return
+        pnart_path = data[1]
+        menu = QMenu(self)
+        act_root = menu.addAction("Mover a raíz")
+        folders = []
+        if _TEMPLATES_DIR.is_dir():
+            for e in sorted(_TEMPLATES_DIR.iterdir(), key=lambda x: x.name.lower()):
+                if e.is_dir() and not list(e.glob("*.pnart")):
+                    folders.append(e.name)
+        folder_acts = {menu.addAction(f"Mover a 📁 {f}"): f for f in folders}
+        chosen = menu.exec(self.tpl_list.viewport().mapToGlobal(pos))
+        if chosen == act_root:
+            self._move_template_to_folder(pnart_path, "")
+        elif chosen in folder_acts:
+            self._move_template_to_folder(pnart_path, folder_acts[chosen])
+
+    def _mark_dirty(self) -> None:
+        self._is_dirty = True
+        if self.canvas.edit_mode:
+            self.btn_save_tpl.setEnabled(True)
+
+    def _set_template_editable(self, editable: bool) -> None:
+        self.canvas.edit_mode = editable
+        self.grp_add.setEnabled(editable)
+        self.grp_tpl.setEnabled(editable)
+        self.grp_slots.setEnabled(editable)
+        self.btn_import_tpl.setEnabled(editable)
+        self.btn_save_tpl.setEnabled(editable and self._is_dirty)
+        self.btn_edit_tpl.setEnabled(not editable)
+        self.canvas.update()
 
     def _on_new_template(self) -> None:
         name, ok = QInputDialog.getText(self, "Nuevo Template", "Nombre del template:")
@@ -390,16 +551,17 @@ class ArtStudioWidget(QWidget):
             return
         clean_name = name.strip()
         tpl = ArtTemplate(name=clean_name, canvas_width=1000, canvas_height=1000, template_z_index=10)
-        tpl_dir = _TEMPLATES_DIR / clean_name
+        folder = self._selected_folder_name()
+        base_dir = (_TEMPLATES_DIR / folder) if folder else _TEMPLATES_DIR
+        tpl_dir = base_dir / clean_name
         tpl_dir.mkdir(parents=True, exist_ok=True)
-        tpl.save_json(tpl_dir / f"{clean_name}.pnart")
+        pnart_path = tpl_dir / f"{clean_name}.pnart"
+        tpl.save_json(pnart_path)
+        self._current_pnart_path = pnart_path
         self.canvas.set_template(tpl)
         self.refresh_templates_list()
-        for i in range(self.tpl_list.count()):
-            if self.tpl_list.item(i).text() == clean_name:
-                self.tpl_list.setCurrentRow(i)
-                break
         self._sync_ui_from_template()
+        self._set_template_editable(True)
 
     def _on_import_template_png(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -436,10 +598,49 @@ class ArtStudioWidget(QWidget):
         self.canvas.set_template(tpl)
         self._sync_ui_from_template()
 
+    def _on_edit_selected_template(self) -> None:
+        item = self.tpl_list.currentItem()
+        if item is None:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple):
+            return
+        if data[0] == "folder":
+            old_name = data[1]
+            new_name, ok = QInputDialog.getText(self, "Renombrar Carpeta", "Nuevo nombre:", text=old_name)
+            if ok and new_name.strip() and new_name.strip() != old_name:
+                old_dir = _TEMPLATES_DIR / old_name
+                new_dir = _TEMPLATES_DIR / new_name.strip()
+                if old_dir.is_dir() and not new_dir.exists():
+                    shutil.move(str(old_dir), str(new_dir))
+                    self.refresh_templates_list()
+            return
+        self._on_load_selected_template(item)
+        self._set_template_editable(True)
+
     def _on_save_template(self) -> None:
         name = self.canvas.template.name.strip() or "template"
-        tpl_dir = _TEMPLATES_DIR / name
-        tpl_dir.mkdir(parents=True, exist_ok=True)
+        if self._current_pnart_path is not None and self._current_pnart_path.is_file():
+            old_tpl_dir = self._current_pnart_path.parent
+            parent_dir = old_tpl_dir.parent
+            new_tpl_dir = parent_dir / name
+            if old_tpl_dir.resolve() != new_tpl_dir.resolve():
+                if not new_tpl_dir.exists():
+                    shutil.move(str(old_tpl_dir), str(new_tpl_dir))
+                    old_pnart = new_tpl_dir / self._current_pnart_path.name
+                    if old_pnart.is_file():
+                        old_pnart.unlink()
+                    tpl_dir = new_tpl_dir
+                else:
+                    tpl_dir = new_tpl_dir
+            else:
+                tpl_dir = old_tpl_dir
+        else:
+            folder = self._selected_folder_name()
+            base_dir = (_TEMPLATES_DIR / folder) if folder else _TEMPLATES_DIR
+            tpl_dir = base_dir / name
+            tpl_dir.mkdir(parents=True, exist_ok=True)
+
         src_img = self.canvas.template.template_image_path
         if src_img and os.path.isfile(src_img):
             ext = Path(src_img).suffix or ".png"
@@ -448,21 +649,32 @@ class ArtStudioWidget(QWidget):
                 shutil.copy2(src_img, dst_img)
             self.canvas.template.template_image_path = str(dst_img)
         out = self.canvas.template.save_json(tpl_dir / f"{name}.pnart")
+        self._current_pnart_path = out
+        self._is_dirty = False
         self.refresh_templates_list()
+        self._set_template_editable(False)
         QMessageBox.information(self, "Art Studio", f"Template guardado en:\n{out}")
 
-    def _on_load_selected_template(self, item: QListWidgetItem) -> None:
-        path = item.data(Qt.ItemDataRole.UserRole)
+    def _on_load_selected_template(self, item: QTreeWidgetItem, _col: int = 0) -> None:
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple) or data[0] != "template":
+            return
+        path = data[1]
         if path and os.path.isfile(path):
             try:
                 tpl = ArtTemplate.load_json(path)
+                self._current_pnart_path = Path(path)
                 self.canvas.set_template(tpl)
                 self._sync_ui_from_template()
+                self._set_template_editable(False)
             except Exception as exc:
                 QMessageBox.warning(self, "Art Studio", f"No se pudo cargar el template:\n{exc}")
 
-    def _on_gen_select_template(self, item: QListWidgetItem) -> None:
-        path = item.data(Qt.ItemDataRole.UserRole)
+    def _on_gen_select_template(self, item: QTreeWidgetItem, _col: int = 0) -> None:
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple) or data[0] != "template":
+            return
+        path = data[1]
         if path and os.path.isfile(path):
             try:
                 tpl = ArtTemplate.load_json(path)
@@ -475,10 +687,19 @@ class ArtStudioWidget(QWidget):
         item = self.tpl_list.currentItem()
         if not item:
             return
-        path = item.data(Qt.ItemDataRole.UserRole)
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple):
+            return
+        if data[0] == "folder":
+            fdir = _TEMPLATES_DIR / data[1]
+            if fdir.is_dir():
+                shutil.rmtree(fdir, ignore_errors=True)
+                self.refresh_templates_list()
+            return
+        path = data[1]
         if path and os.path.isfile(path):
             p = Path(path)
-            if p.parent != _TEMPLATES_DIR and p.parent.parent == _TEMPLATES_DIR:
+            if p.parent != _TEMPLATES_DIR:
                 shutil.rmtree(p.parent, ignore_errors=True)
             else:
                 os.remove(path)
@@ -519,6 +740,7 @@ class ArtStudioWidget(QWidget):
             )
         self.canvas.template.slots.append(slot)
         self.canvas.selected_slot_id = slot.id
+        self._mark_dirty()
         self._sync_ui_from_template()
         self.canvas.update()
 
@@ -742,6 +964,7 @@ class ArtStudioWidget(QWidget):
         tpl.name = self.ed_tpl_name.text().strip() or tpl.name
         tpl.target_media_type = self.cb_target_media.currentText()
         tpl.template_blend_mode = self.cb_tpl_blend.currentText()
+        self._mark_dirty()
         self.canvas.update()
 
     def _apply_slot_props(self) -> None:
@@ -757,6 +980,7 @@ class ArtStudioWidget(QWidget):
         slot.blend_mode = self.cb_slot_blend.currentText()
         slot.opacity = self.sp_slot_opacity.value()
         slot.use_template_alpha_mask = self.chk_tpl_alpha.isChecked()
+        self._mark_dirty()
         self.canvas.update()
 
     def _apply_gen_props(self) -> None:

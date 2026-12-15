@@ -1,0 +1,84 @@
+{
+  "name": "Sega Genesis Box",
+  "canvas_width": 325,
+  "canvas_height": 600,
+  "template_image_path": "art_studio_templates\\Sega Genesis Box\\template.png",
+  "template_z_index": 10,
+  "template_opacity": 1.0,
+  "template_blend_mode": "normal",
+  "target_media_type": "boxart",
+  "slots": [
+    {
+      "id": "ec4392e6",
+      "name": "Portada",
+      "shape": "quad",
+      "points": [
+        [
+          59.6,
+          10.2
+        ],
+        [
+          315.6,
+          71.8
+        ],
+        [
+          316.3,
+          516.7
+        ],
+        [
+          59.7,
+          580.2
+        ]
+      ],
+      "outer_radius": 250.0,
+      "inner_radius": 45.0,
+      "corner_radius": 24.0,
+      "fit_mode": "cover",
+      "inner_zoom": 1.0,
+      "inner_offset_x": 0.0,
+      "inner_offset_y": 0.0,
+      "z_index": 0,
+      "opacity": 1.0,
+      "blend_mode": "normal",
+      "use_template_alpha_mask": false,
+      "locked": true,
+      "sample_image_path": ""
+    },
+    {
+      "id": "b1b9dc5d",
+      "name": "Dorso",
+      "shape": "quad",
+      "points": [
+        [
+          10.2,
+          41.7
+        ],
+        [
+          57.1,
+          6.7
+        ],
+        [
+          58.5,
+          580.4
+        ],
+        [
+          10.0,
+          551.3
+        ]
+      ],
+      "outer_radius": 250.0,
+      "inner_radius": 45.0,
+      "corner_radius": 24.0,
+      "fit_mode": "cover",
+      "inner_zoom": 1.0,
+      "inner_offset_x": 0.0,
+      "inner_offset_y": 0.0,
+      "z_index": 0,
+      "opacity": 1.0,
+      "blend_mode": "normal",
+      "use_template_alpha_mask": false,
+      "locked": true,
+      "sample_image_path": ""
+    }
+  ]
+}

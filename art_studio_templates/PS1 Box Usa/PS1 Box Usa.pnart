@@ -1,0 +1,11 @@
+{
+  "name": "PS1 Box Usa",
+  "canvas_width": 1000,
+  "canvas_height": 1000,
+  "template_image_path": "",
+  "template_z_index": 10,
+  "template_opacity": 1.0,
+  "template_blend_mode": "normal",
+  "target_media_type": "boxart",
+  "slots": []
+}
