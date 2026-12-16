@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -33,6 +35,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QScrollArea,
+    QSpinBox,
     QSplitter,
     QTabWidget,
     QTreeWidget,
@@ -48,6 +52,7 @@ from playnexus.services.art_studio import (
     VALID_FIT_MODES,
     batch_render_template,
     render_template,
+    shape_display_name,
 )
 from playnexus.ui.art_studio.canvas import ArtStudioCanvas
 
@@ -142,7 +147,14 @@ class ArtStudioWidget(QWidget):
         self._current_pnart_path: Optional[Path] = None
 
         self._build_ui()
+        self.canvas.set_template(ArtTemplate(name="", slots=[]))
         self.refresh_templates_list()
+        self.tpl_list.blockSignals(True)
+        self.tpl_list.clearSelection()
+        self.tpl_list.setCurrentItem(None)
+        self.tpl_list.blockSignals(False)
+        self._sync_ui_from_template()
+        self._set_template_editable(False)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -188,7 +200,9 @@ class ArtStudioWidget(QWidget):
         left_lay.addLayout(hdr_tpl)
 
         self.tpl_list = _TemplateTreeWidget(allow_drag=True)
-        self.tpl_list.itemDoubleClicked.connect(self._on_load_selected_template)
+        self.tpl_list.itemClicked.connect(self._on_tpl_item_clicked)
+        self.tpl_list.currentItemChanged.connect(self._on_tpl_current_changed)
+        self.tpl_list.itemDoubleClicked.connect(lambda *_: self._on_edit_selected_template())
         self.tpl_list.template_moved.connect(self._move_template_to_folder)
         self.tpl_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tpl_list.customContextMenuRequested.connect(self._on_tpl_context_menu)
@@ -199,11 +213,11 @@ class ArtStudioWidget(QWidget):
         self.btn_edit_tpl.clicked.connect(self._on_edit_selected_template)
         self.btn_save_tpl = QPushButton("💾 Guardar")
         self.btn_save_tpl.clicked.connect(self._on_save_template)
-        btn_del_tpl = QPushButton("🗑 Eliminar")
-        btn_del_tpl.clicked.connect(self._on_delete_template)
+        self.btn_del_tpl = QPushButton("🗑 Eliminar")
+        self.btn_del_tpl.clicked.connect(self._on_delete_template)
         row_tpl.addWidget(self.btn_edit_tpl)
         row_tpl.addWidget(self.btn_save_tpl)
-        row_tpl.addWidget(btn_del_tpl)
+        row_tpl.addWidget(self.btn_del_tpl)
         left_lay.addLayout(row_tpl)
 
         self.btn_import_tpl = QPushButton("🖼️ Importar Imagen de Template...")
@@ -212,15 +226,15 @@ class ArtStudioWidget(QWidget):
 
         self.grp_add = QGroupBox("Agregar Zona")
         add_lay = QVBoxLayout(self.grp_add)
-        btn_add_quad = QPushButton("+ Quad (4 esquinas)")
-        btn_add_quad.clicked.connect(lambda: self._add_slot("quad"))
+        btn_add_vec = QPushButton("+ Vector")
+        btn_add_vec.setToolTip(
+            "Agrega una forma vectorial (4 esquinas por defecto; podés elegir la cantidad de esquinas y su redondeo)"
+        )
+        btn_add_vec.clicked.connect(lambda: self._add_slot("vector"))
         btn_add_disc = QPushButton("+ Disco / CD")
         btn_add_disc.clicked.connect(lambda: self._add_slot("disc"))
-        btn_add_rr = QPushButton("+ Rect. Redondeado")
-        btn_add_rr.clicked.connect(lambda: self._add_slot("rounded_rect"))
-        add_lay.addWidget(btn_add_quad)
+        add_lay.addWidget(btn_add_vec)
         add_lay.addWidget(btn_add_disc)
-        add_lay.addWidget(btn_add_rr)
         left_lay.addWidget(self.grp_add)
 
         # Centro: Toolbar limpia + Canvas de edición
@@ -239,12 +253,12 @@ class ArtStudioWidget(QWidget):
         self.chk_guides = QCheckBox("Ver Guías")
         self.chk_guides.setChecked(True)
         self.chk_guides.toggled.connect(self._on_toggle_guides)
-        btn_undo = QPushButton("Deshacer")
-        btn_undo.clicked.connect(lambda: self.canvas.undo())
-        btn_redo = QPushButton("Rehacer")
-        btn_redo.clicked.connect(lambda: self.canvas.redo())
+        self.btn_undo = QPushButton("Deshacer")
+        self.btn_undo.clicked.connect(self._on_undo)
+        self.btn_redo = QPushButton("Rehacer")
+        self.btn_redo.clicked.connect(self._on_redo)
 
-        for w in (btn_z_out, btn_fit, btn_z_in, self.chk_guides, btn_undo, btn_redo):
+        for w in (btn_z_out, btn_fit, btn_z_in, self.chk_guides, self.btn_undo, self.btn_redo):
             tb.addWidget(w)
         tb.addStretch(1)
         center_lay.addLayout(tb)
@@ -252,35 +266,39 @@ class ArtStudioWidget(QWidget):
         self.canvas = ArtStudioCanvas()
         self.canvas.edit_mode = True
         self.canvas.slot_selected.connect(self._on_canvas_slot_selected)
-        self.canvas.slot_modified.connect(lambda *_: self._mark_dirty())
+        self.canvas.slot_modified.connect(self._on_canvas_slot_modified)
+        self.canvas.corners_selected.connect(self._on_canvas_corners_selected)
         self.canvas.image_dropped_on_slot.connect(self._on_image_dropped_on_slot)
         self.canvas.template_image_dropped.connect(self._load_template_image)
         center_lay.addWidget(self.canvas, 1)
 
-        # Derecha: Propiedades + Capas estilo Photoshop
+        # Derecha: Propiedades + Capas estilo Photoshop (dentro de QScrollArea para no apiñar controles)
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(300)
+
         right = QWidget()
         right_lay = QVBoxLayout(right)
-        right_lay.setContentsMargins(4, 4, 4, 4)
+        right_lay.setContentsMargins(4, 4, 8, 8)
         right_lay.setSpacing(8)
 
         self.grp_tpl = QGroupBox("Template")
         form_tpl = QFormLayout(self.grp_tpl)
         self.ed_tpl_name = QLineEdit()
         self.ed_tpl_name.editingFinished.connect(self._apply_tpl_props)
-        self.cb_target_media = QComboBox()
-        self.cb_target_media.addItems(["boxart", "cartart", "discart", "flyer"])
-        self.cb_target_media.currentTextChanged.connect(self._apply_tpl_props)
         self.cb_tpl_blend = QComboBox()
         self.cb_tpl_blend.addItems(list(VALID_BLEND_MODES))
         self.cb_tpl_blend.currentTextChanged.connect(self._apply_tpl_props)
         form_tpl.addRow("Nombre:", self.ed_tpl_name)
-        form_tpl.addRow("Tipo salida:", self.cb_target_media)
         form_tpl.addRow("Fusión:", self.cb_tpl_blend)
         right_lay.addWidget(self.grp_tpl)
 
         self.grp_slots = QGroupBox("Capas (Arriba = Delante)")
         slots_lay = QVBoxLayout(self.grp_slots)
         self.slot_list = QListWidget()
+        self.slot_list.setMinimumHeight(110)
         self.slot_list.setMaximumHeight(150)
         self.slot_list.setStyleSheet(
             "QListWidget::item { padding: 1px; border: none; } "
@@ -318,17 +336,86 @@ class ArtStudioWidget(QWidget):
         form_slot.addRow("", self.chk_tpl_alpha)
         slots_lay.addLayout(form_slot)
 
+        # Controles exclusivos de Vector: cantidad de esquinas y redondeo común / por esquina
+        self.vec_props_widget = QGroupBox("Esquinas y Redondeo (Vector)")
+        vec_lay = QVBoxLayout(self.vec_props_widget)
+        vec_lay.setContentsMargins(8, 6, 8, 8)
+        vec_lay.setSpacing(6)
+
+        form_vec_top = QFormLayout()
+        form_vec_top.setContentsMargins(0, 0, 0, 0)
+        self.sp_vertex_count = QSpinBox()
+        self.sp_vertex_count.setRange(3, 64)
+        self.sp_vertex_count.setValue(4)
+        self.sp_vertex_count.setToolTip(
+            "Cantidad de esquinas del vector (también: doble clic en un borde para sumar o clic derecho en una esquina para quitar)"
+        )
+        self.sp_vertex_count.valueChanged.connect(self._on_vertex_count_changed)
+        form_vec_top.addRow("Esquinas:", self.sp_vertex_count)
+
+        self.sp_corner_radius = QDoubleSpinBox()
+        self.sp_corner_radius.setRange(0.0, 1000.0)
+        self.sp_corner_radius.setSingleStep(2.0)
+        self.sp_corner_radius.setDecimals(1)
+        self.sp_corner_radius.setSuffix(" px")
+        self.sp_corner_radius.setToolTip("Nivel de redondeo en píxeles (0 = esquina recta)")
+        self.sp_corner_radius.valueChanged.connect(self._on_corner_radius_changed)
+        form_vec_top.addRow("Redondeo:", self.sp_corner_radius)
+        vec_lay.addLayout(form_vec_top)
+
+        self.chk_uniform_corners = QCheckBox("Valor común en todas las esquinas")
+        self.chk_uniform_corners.setChecked(True)
+        self.chk_uniform_corners.toggled.connect(self._on_uniform_corners_toggled)
+        vec_lay.addWidget(self.chk_uniform_corners)
+
+        self.corner_sel_widget = QWidget()
+        csel_lay = QVBoxLayout(self.corner_sel_widget)
+        csel_lay.setContentsMargins(0, 4, 0, 2)
+        csel_lay.setSpacing(6)
+
+        self.lbl_corner_target = QLabel("Esquinas a redondear:")
+        self.lbl_corner_target.setWordWrap(True)
+        self.lbl_corner_target.setStyleSheet("font-size: 11px; color: #94a3b8;")
+        csel_lay.addWidget(self.lbl_corner_target)
+
+        csel_btns = QHBoxLayout()
+        csel_btns.setSpacing(6)
+        btn_sel_all = QPushButton("Seleccionar todas")
+        btn_sel_all.setMinimumHeight(26)
+        btn_sel_all.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+        btn_sel_all.clicked.connect(self._on_select_all_corners)
+        btn_sel_none = QPushButton("Limpiar")
+        btn_sel_none.setMinimumHeight(26)
+        btn_sel_none.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+        btn_sel_none.clicked.connect(self._on_select_no_corners)
+        csel_btns.addWidget(btn_sel_all, 1)
+        csel_btns.addWidget(btn_sel_none, 1)
+        csel_lay.addLayout(csel_btns)
+
+        self.corner_chips_host = QWidget()
+        self.corner_chips_grid = QGridLayout(self.corner_chips_host)
+        self.corner_chips_grid.setContentsMargins(0, 2, 0, 2)
+        self.corner_chips_grid.setSpacing(6)
+        csel_lay.addWidget(self.corner_chips_host)
+
+        vec_lay.addWidget(self.corner_sel_widget)
+        slots_lay.addWidget(self.vec_props_widget)
+
         row_slot_btns = QHBoxLayout()
         btn_load_img = QPushButton("Imagen de Prueba...")
+        btn_load_img.setMinimumHeight(28)
         btn_load_img.clicked.connect(lambda: self._on_load_slot_image(self.canvas))
         row_slot_btns.addWidget(btn_load_img)
         slots_lay.addLayout(row_slot_btns)
-        right_lay.addWidget(self.grp_slots, 1)
+        right_lay.addWidget(self.grp_slots)
+        right_lay.addStretch(1)
+
+        right_scroll.setWidget(right)
 
         splitter.addWidget(left)
         splitter.addWidget(center)
-        splitter.addWidget(right)
-        splitter.setSizes([220, 680, 280])
+        splitter.addWidget(right_scroll)
+        splitter.setSizes([220, 650, 320])
         return tab
 
     # ------------------------------------------------------------------
@@ -425,6 +512,16 @@ class ArtStudioWidget(QWidget):
         splitter.setSizes([220, 680, 260])
         return tab
 
+    def _on_undo(self) -> None:
+        if self.canvas.edit_mode and self.canvas.undo():
+            self._mark_dirty()
+            self._sync_ui_from_template()
+
+    def _on_redo(self) -> None:
+        if self.canvas.edit_mode and self.canvas.redo():
+            self._mark_dirty()
+            self._sync_ui_from_template()
+
     def _on_toggle_guides(self, checked: bool) -> None:
         self.canvas.show_guides = checked
         self.canvas.update()
@@ -432,10 +529,47 @@ class ArtStudioWidget(QWidget):
     # ------------------------------------------------------------------
     # Templates
     # ------------------------------------------------------------------
+    def _select_tree_item_by_path(self, target_path: Optional[Path]) -> None:
+        self.tpl_list.blockSignals(True)
+        try:
+            self.tpl_list.clearSelection()
+            self.tpl_list.setCurrentItem(None)
+            if target_path is None:
+                return
+            target_resolved = target_path.resolve()
+
+            def _walk(parent_item: Optional[QTreeWidgetItem]) -> bool:
+                cnt = self.tpl_list.topLevelItemCount() if parent_item is None else parent_item.childCount()
+                for i in range(cnt):
+                    it = self.tpl_list.topLevelItem(i) if parent_item is None else parent_item.child(i)
+                    if it is None:
+                        continue
+                    data = it.data(0, Qt.ItemDataRole.UserRole)
+                    if isinstance(data, tuple) and data[0] == "template":
+                        try:
+                            if Path(data[1]).resolve() == target_resolved:
+                                self.tpl_list.setCurrentItem(it)
+                                it.setSelected(True)
+                                return True
+                        except OSError:
+                            pass
+                    if _walk(it):
+                        return True
+                return False
+
+            _walk(None)
+        finally:
+            self.tpl_list.blockSignals(False)
+
     def refresh_templates_list(self) -> None:
+        self.tpl_list.blockSignals(True)
         self.tpl_list.clear()
+        self.tpl_list.blockSignals(False)
         self.gen_tpl_list.clear()
         if not _TEMPLATES_DIR.is_dir():
+            self._select_tree_item_by_path(None)
+            if hasattr(self, "btn_edit_tpl"):
+                self._set_template_editable(self.canvas.edit_mode and self._current_pnart_path is not None)
             return
 
         # Detectar carpetas de agrupación (subdirectorios que NO contienen directamente un .pnart)
@@ -453,17 +587,26 @@ class ArtStudioWidget(QWidget):
                 sub_pnarts = sorted(entry.glob("*/*.pnart"), key=lambda x: x.stem.lower())
                 folders[entry.name] = sub_pnarts
 
-        for tree in (self.tpl_list, self.gen_tpl_list):
-            for fname, pnarts in folders.items():
-                f_item = QTreeWidgetItem(tree, [f"📁 {fname}"])
-                f_item.setData(0, Qt.ItemDataRole.UserRole, ("folder", fname))
-                for p in pnarts:
-                    t_item = QTreeWidgetItem(f_item, [p.stem])
+        self.tpl_list.blockSignals(True)
+        try:
+            for tree in (self.tpl_list, self.gen_tpl_list):
+                for fname, pnarts in folders.items():
+                    f_item = QTreeWidgetItem(tree, [f"📁 {fname}"])
+                    f_item.setData(0, Qt.ItemDataRole.UserRole, ("folder", fname))
+                    for p in pnarts:
+                        t_item = QTreeWidgetItem(f_item, [p.stem])
+                        t_item.setData(0, Qt.ItemDataRole.UserRole, ("template", str(p)))
+                    f_item.setExpanded(True)
+                for p in root_templates:
+                    t_item = QTreeWidgetItem(tree, [p.stem])
                     t_item.setData(0, Qt.ItemDataRole.UserRole, ("template", str(p)))
-                f_item.setExpanded(True)
-            for p in root_templates:
-                t_item = QTreeWidgetItem(tree, [p.stem])
-                t_item.setData(0, Qt.ItemDataRole.UserRole, ("template", str(p)))
+        finally:
+            self.tpl_list.blockSignals(False)
+
+        keep = self._current_pnart_path if (self._current_pnart_path and self._current_pnart_path.is_file()) else None
+        self._select_tree_item_by_path(keep)
+        if hasattr(self, "btn_edit_tpl"):
+            self._set_template_editable(self.canvas.edit_mode and keep is not None)
 
     def _on_new_folder(self) -> None:
         name, ok = QInputDialog.getText(self, "Nueva Carpeta", "Nombre de la carpeta:")
@@ -536,14 +679,58 @@ class ArtStudioWidget(QWidget):
             self.btn_save_tpl.setEnabled(True)
 
     def _set_template_editable(self, editable: bool) -> None:
+        has_tree_sel = self.tpl_list.currentItem() is not None
+        has_active_tpl = self._current_pnart_path is not None
+
         self.canvas.edit_mode = editable
+        self.canvas.setAcceptDrops(editable)
         self.grp_add.setEnabled(editable)
         self.grp_tpl.setEnabled(editable)
         self.grp_slots.setEnabled(editable)
         self.btn_import_tpl.setEnabled(editable)
+        self.chk_guides.setEnabled(editable)
+        self.btn_undo.setEnabled(editable)
+        self.btn_redo.setEnabled(editable)
         self.btn_save_tpl.setEnabled(editable and self._is_dirty)
-        self.btn_edit_tpl.setEnabled(not editable)
+        self.btn_edit_tpl.setEnabled((not editable) and has_tree_sel)
+        self.btn_del_tpl.setEnabled(has_tree_sel or has_active_tpl)
         self.canvas.update()
+
+    def _on_tpl_current_changed(self, current: Optional[QTreeWidgetItem], _previous: Optional[QTreeWidgetItem]) -> None:
+        if current is None:
+            self._current_pnart_path = None
+            self._is_dirty = False
+            self.canvas.set_template(ArtTemplate(name="", slots=[]))
+            self._sync_ui_from_template()
+            self._set_template_editable(False)
+            return
+        self._on_tpl_item_clicked(current, 0)
+
+    def _on_tpl_item_clicked(self, item: QTreeWidgetItem, _col: int = 0) -> None:
+        if item is None:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple):
+            return
+        if data[0] == "folder":
+            self._current_pnart_path = None
+            self._is_dirty = False
+            self.canvas.set_template(ArtTemplate(name="", slots=[]))
+            self._sync_ui_from_template()
+            self._set_template_editable(False)
+            return
+        # Es un template: si ya es el mismo que se está editando activamente, no salir de edición por un clic accidental
+        path = data[1]
+        if (
+            self.canvas.edit_mode
+            and self._current_pnart_path is not None
+            and path
+            and os.path.isfile(path)
+            and Path(path).resolve() == self._current_pnart_path.resolve()
+        ):
+            self._set_template_editable(True)
+            return
+        self._on_load_selected_template(item)
 
     def _on_new_template(self) -> None:
         name, ok = QInputDialog.getText(self, "Nuevo Template", "Nombre del template:")
@@ -558,12 +745,15 @@ class ArtStudioWidget(QWidget):
         pnart_path = tpl_dir / f"{clean_name}.pnart"
         tpl.save_json(pnart_path)
         self._current_pnart_path = pnart_path
+        self._is_dirty = False
         self.canvas.set_template(tpl)
         self.refresh_templates_list()
         self._sync_ui_from_template()
         self._set_template_editable(True)
 
     def _on_import_template_png(self) -> None:
+        if not self.canvas.edit_mode:
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Importar imagen de Template", "", "Imágenes (*.png *.webp *.jpg *.jpeg)"
         )
@@ -571,32 +761,21 @@ class ArtStudioWidget(QWidget):
             self._load_template_image(path)
 
     def _load_template_image(self, path: str) -> None:
-        if not os.path.isfile(path):
+        if not self.canvas.edit_mode or not os.path.isfile(path):
             return
+        self.canvas.push_undo()
         sz = QImageReader(path).size()
         w, h = (sz.width(), sz.height()) if sz.isValid() else (1000, 1000)
-        tpl = ArtTemplate(
-            name=Path(path).stem,
-            canvas_width=w,
-            canvas_height=h,
-            template_image_path=path,
-            template_z_index=10,
-            slots=[
-                ArtSlot(
-                    name="Portada",
-                    shape="quad",
-                    points=[
-                        [round(w * 0.15, 1), round(h * 0.12, 1)],
-                        [round(w * 0.85, 1), round(h * 0.12, 1)],
-                        [round(w * 0.85, 1), round(h * 0.88, 1)],
-                        [round(w * 0.15, 1), round(h * 0.88, 1)],
-                    ],
-                    z_index=0,
-                )
-            ],
-        )
-        self.canvas.set_template(tpl)
+        tpl = self.canvas.template
+        if not tpl.name.strip():
+            tpl.name = Path(path).stem
+        tpl.canvas_width = w
+        tpl.canvas_height = h
+        tpl.template_image_path = path
+        self.canvas.fit_to_view()
+        self._mark_dirty()
         self._sync_ui_from_template()
+        self.canvas.update()
 
     def _on_edit_selected_template(self) -> None:
         item = self.tpl_list.currentItem()
@@ -664,6 +843,7 @@ class ArtStudioWidget(QWidget):
             try:
                 tpl = ArtTemplate.load_json(path)
                 self._current_pnart_path = Path(path)
+                self._is_dirty = False
                 self.canvas.set_template(tpl)
                 self._sync_ui_from_template()
                 self._set_template_editable(False)
@@ -693,17 +873,31 @@ class ArtStudioWidget(QWidget):
         if data[0] == "folder":
             fdir = _TEMPLATES_DIR / data[1]
             if fdir.is_dir():
+                if self._current_pnart_path is not None and fdir.resolve() in self._current_pnart_path.resolve().parents:
+                    self._current_pnart_path = None
                 shutil.rmtree(fdir, ignore_errors=True)
-                self.refresh_templates_list()
+            self._is_dirty = False
+            if self._current_pnart_path is None:
+                self.canvas.set_template(ArtTemplate(name="", slots=[]))
+            self.refresh_templates_list()
+            self._sync_ui_from_template()
+            self._set_template_editable(False)
             return
         path = data[1]
         if path and os.path.isfile(path):
             p = Path(path)
+            if self._current_pnart_path is not None and p.resolve() == self._current_pnart_path.resolve():
+                self._current_pnart_path = None
             if p.parent != _TEMPLATES_DIR:
                 shutil.rmtree(p.parent, ignore_errors=True)
             else:
                 os.remove(path)
+            self._is_dirty = False
+            if self._current_pnart_path is None:
+                self.canvas.set_template(ArtTemplate(name="", slots=[]))
             self.refresh_templates_list()
+            self._sync_ui_from_template()
+            self._set_template_editable(False)
 
     # ------------------------------------------------------------------
     # Slots & Capas estilo Photoshop
@@ -720,26 +914,23 @@ class ArtStudioWidget(QWidget):
                 outer_radius=round(min(cw, ch) * 0.42, 1),
                 inner_radius=round(min(cw, ch) * 0.08, 1),
             )
-        elif shape == "rounded_rect":
-            slot = ArtSlot(
-                name=f"Etiqueta {idx}",
-                shape="rounded_rect",
-                points=[[round(cw * 0.2, 1), round(ch * 0.2, 1)], [round(cw * 0.8, 1), round(ch * 0.8, 1)]],
-                corner_radius=24.0,
-            )
         else:
             slot = ArtSlot(
-                name=f"Quad {idx}",
-                shape="quad",
+                name=f"Vector {idx}",
+                shape="vector",
                 points=[
                     [round(cw * 0.2, 1), round(ch * 0.2, 1)],
                     [round(cw * 0.8, 1), round(ch * 0.2, 1)],
                     [round(cw * 0.8, 1), round(ch * 0.8, 1)],
                     [round(cw * 0.2, 1), round(ch * 0.8, 1)],
                 ],
+                corner_radius=0.0,
+                corner_radii=[0.0, 0.0, 0.0, 0.0],
+                uniform_corners=True,
             )
         self.canvas.template.slots.append(slot)
         self.canvas.selected_slot_id = slot.id
+        self.canvas.selected_corner_indices.clear()
         self._mark_dirty()
         self._sync_ui_from_template()
         self.canvas.update()
@@ -747,6 +938,7 @@ class ArtStudioWidget(QWidget):
     def _delete_template_image(self) -> None:
         self.canvas.push_undo()
         self.canvas.template.template_image_path = ""
+        self._mark_dirty()
         self._sync_ui_from_template()
         self.canvas.update()
 
@@ -755,6 +947,7 @@ class ArtStudioWidget(QWidget):
         if s is not None:
             self.canvas.push_undo()
             s.sample_image_path = ""
+            self._mark_dirty()
             self._sync_ui_from_template()
             self.canvas.update()
 
@@ -762,6 +955,8 @@ class ArtStudioWidget(QWidget):
         self.canvas.push_undo()
         self.canvas.template.slots = [s for s in self.canvas.template.slots if s.id != sid]
         self.canvas.selected_slot_id = self.canvas.template.slots[0].id if self.canvas.template.slots else None
+        self.canvas.selected_corner_indices.clear()
+        self._mark_dirty()
         self._sync_ui_from_template()
         self.canvas.update()
 
@@ -769,6 +964,7 @@ class ArtStudioWidget(QWidget):
         s = self.canvas._find_slot(sid)
         if s is not None:
             s.locked = bool(locked)
+            self._mark_dirty()
             self._sync_ui_from_template()
             self.canvas.update()
 
@@ -782,12 +978,23 @@ class ArtStudioWidget(QWidget):
         if path:
             target_canvas.push_undo()
             slot.sample_image_path = path
+            if target_canvas is self.canvas:
+                self._mark_dirty()
+                self._sync_ui_from_template()
             target_canvas.update()
 
     def _on_canvas_slot_selected(self, slot_id: str) -> None:
         self._sync_ui_from_template()
 
+    def _on_canvas_slot_modified(self, _slot_id: str) -> None:
+        self._mark_dirty()
+        self._sync_slot_inspector()
+
+    def _on_canvas_corners_selected(self) -> None:
+        self._sync_slot_inspector()
+
     def _on_image_dropped_on_slot(self, slot_id: str, path: str) -> None:
+        self._mark_dirty()
         self._sync_ui_from_template()
 
     def _layered_items(self) -> list[tuple[str, str]]:
@@ -818,6 +1025,7 @@ class ArtStudioWidget(QWidget):
                 s = self.canvas._find_slot(ident)
                 if s is not None:
                     s.z_index = z_val
+        self._mark_dirty()
         self._sync_ui_from_template()
         self.slot_list.setCurrentRow(new_row)
         self.canvas.update()
@@ -837,7 +1045,9 @@ class ArtStudioWidget(QWidget):
             return
         kind, ident = item.data(Qt.ItemDataRole.UserRole) or ("", "")
         if kind == "slot":
-            self.canvas.selected_slot_id = ident
+            if self.canvas.selected_slot_id != ident:
+                self.canvas.selected_slot_id = ident
+                self.canvas.selected_corner_indices.clear()
         self._sync_slot_inspector()
         self.canvas.update()
 
@@ -846,7 +1056,6 @@ class ArtStudioWidget(QWidget):
         try:
             tpl = self.canvas.template
             self.ed_tpl_name.setText(tpl.name)
-            self.cb_target_media.setCurrentText(tpl.target_media_type)
             self.cb_tpl_blend.setCurrentText(tpl.template_blend_mode)
 
             self.slot_list.clear()
@@ -884,7 +1093,7 @@ class ArtStudioWidget(QWidget):
                     row_l = QHBoxLayout(row_w)
                     row_l.setContentsMargins(6, 2, 4, 2)
                     row_l.setSpacing(4)
-                    lbl = QLabel(f"{s.name} ({s.shape})")
+                    lbl = QLabel(f"{s.name} ({shape_display_name(s.shape)})")
                     btn_lock = QPushButton("🔒" if s.locked else "🔓")
                     btn_lock.setCheckable(True)
                     btn_lock.setChecked(s.locked)
@@ -917,6 +1126,127 @@ class ArtStudioWidget(QWidget):
         finally:
             self._syncing_ui = False
 
+    def _rebuild_corner_chips(self, slot: Optional[ArtSlot]) -> None:
+        while self.corner_chips_grid.count():
+            item = self.corner_chips_grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        if slot is None or slot.shape == "disc":
+            return
+
+        radii = slot.ensure_corner_radii()
+        n = len(slot.points)
+        valid_sel = {i for i in self.canvas.selected_corner_indices if 0 <= i < n}
+        self.canvas.selected_corner_indices = valid_sel
+
+        cols = 3
+        for idx in range(n):
+            r_val = radii[idx]
+            btn = QPushButton(f"E{idx + 1}: {r_val:.0f}px")
+            btn.setCheckable(True)
+            btn.setChecked(idx in valid_sel)
+            btn.setMinimumHeight(28)
+            btn.setToolTip(
+                f"Esquina {idx + 1} — Redondeo actual: {r_val:.1f} px (también seleccionable con Clic / Ctrl+Clic en el lienzo)"
+            )
+            btn.setStyleSheet(
+                "QPushButton { padding: 2px 6px; font-size: 11px; border-radius: 4px; } "
+                "QPushButton:checked { background-color: #ca8a04; color: #0f172a; font-weight: bold; border: 1px solid #facc15; }"
+            )
+            btn.toggled.connect(lambda chk, c_idx=idx: self._on_corner_chip_toggled(c_idx, chk))
+            self.corner_chips_grid.addWidget(btn, idx // cols, idx % cols)
+
+        if valid_sel:
+            sel_txt = ", ".join(str(i + 1) for i in sorted(valid_sel))
+            self.lbl_corner_target.setText(f"Editando esquina(s): {sel_txt}")
+        else:
+            self.lbl_corner_target.setText("Ninguna seleccionada (elegí abajo o en el lienzo):")
+
+    def _on_corner_chip_toggled(self, corner_idx: int, checked: bool) -> None:
+        if self._syncing_ui:
+            return
+        if checked:
+            self.canvas.selected_corner_indices.add(corner_idx)
+        else:
+            self.canvas.selected_corner_indices.discard(corner_idx)
+        self._sync_slot_inspector()
+        self.canvas.update()
+
+    def _on_select_all_corners(self) -> None:
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None or slot.shape == "disc":
+            return
+        self.canvas.selected_corner_indices = set(range(len(slot.points)))
+        self._sync_slot_inspector()
+        self.canvas.update()
+
+    def _on_select_no_corners(self) -> None:
+        self.canvas.selected_corner_indices.clear()
+        self._sync_slot_inspector()
+        self.canvas.update()
+
+    def _on_vertex_count_changed(self, count: int) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None or slot.shape == "disc" or count == len(slot.points):
+            return
+        self.canvas.push_undo()
+        slot.set_vertex_count(count)
+        self.canvas.selected_corner_indices = {i for i in self.canvas.selected_corner_indices if i < len(slot.points)}
+        self._mark_dirty()
+        self._sync_slot_inspector()
+        self.canvas.update()
+
+    def _on_uniform_corners_toggled(self, uniform: bool) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None or slot.shape == "disc":
+            return
+        self.canvas.push_undo()
+        slot.uniform_corners = bool(uniform)
+        radii = slot.ensure_corner_radii()
+        if uniform:
+            val = float(self.sp_corner_radius.value())
+            slot.corner_radius = val
+            slot.corner_radii = [val] * len(slot.points)
+            self.canvas.selected_corner_indices.clear()
+        else:
+            self.canvas.selected_corner_indices.clear()
+            slot.corner_radii = list(radii)
+        self._mark_dirty()
+        self._sync_slot_inspector()
+        self.canvas.update()
+
+    def _on_corner_radius_changed(self, value: float) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None or slot.shape == "disc":
+            return
+        val = max(0.0, float(value))
+        slot.ensure_corner_radii()
+        if slot.uniform_corners:
+            slot.corner_radius = val
+            slot.corner_radii = [val] * len(slot.points)
+        else:
+            targets = {i for i in self.canvas.selected_corner_indices if 0 <= i < len(slot.points)}
+            if not targets:
+                return
+            for i in targets:
+                slot.corner_radii[i] = val
+            # Actualizar etiquetas de los chips sin reconstruir el foco del spinbox
+            for idx in range(self.corner_chips_grid.count()):
+                item = self.corner_chips_grid.itemAt(idx)
+                w = item.widget() if item else None
+                if isinstance(w, QPushButton) and idx < len(slot.corner_radii):
+                    w.setText(f"E{idx + 1}: {slot.corner_radii[idx]:.0f}px")
+        self._mark_dirty()
+        self.canvas.update()
+
     def _sync_slot_inspector(self) -> None:
         self._syncing_ui = True
         try:
@@ -924,13 +1254,34 @@ class ArtStudioWidget(QWidget):
             enabled = slot is not None
             for w in (self.ed_slot_name, self.cb_slot_blend, self.sp_slot_opacity, self.chk_tpl_alpha):
                 w.setEnabled(enabled)
+            is_vec = slot is not None and slot.shape != "disc"
+            self.vec_props_widget.setVisible(slot is None or is_vec)
+            self.vec_props_widget.setEnabled(is_vec)
             if slot is None:
                 self.ed_slot_name.setText("")
+                self.corner_sel_widget.setVisible(False)
                 return
             self.ed_slot_name.setText(slot.name)
             self.cb_slot_blend.setCurrentText(slot.blend_mode)
             self.sp_slot_opacity.setValue(slot.opacity)
             self.chk_tpl_alpha.setChecked(slot.use_template_alpha_mask)
+
+            if is_vec:
+                radii = slot.ensure_corner_radii()
+                self.sp_vertex_count.setValue(max(3, len(slot.points)))
+                self.chk_uniform_corners.setChecked(slot.uniform_corners)
+                self.corner_sel_widget.setVisible(not slot.uniform_corners)
+                self._rebuild_corner_chips(slot)
+                if slot.uniform_corners:
+                    self.sp_corner_radius.setEnabled(True)
+                    self.sp_corner_radius.setValue(radii[0] if radii else slot.corner_radius)
+                else:
+                    sel = sorted(i for i in self.canvas.selected_corner_indices if 0 <= i < len(radii))
+                    self.sp_corner_radius.setEnabled(bool(sel))
+                    if sel:
+                        self.sp_corner_radius.setValue(radii[sel[0]])
+                    else:
+                        self.sp_corner_radius.setValue(0.0)
         finally:
             self._syncing_ui = False
 
@@ -940,7 +1291,7 @@ class ArtStudioWidget(QWidget):
             self.gen_slot_list.clear()
             sel_row = -1
             for i, s in enumerate(self.gen_canvas.template.slots):
-                self.gen_slot_list.addItem(f"{s.name} ({s.shape})")
+                self.gen_slot_list.addItem(f"{s.name} ({shape_display_name(s.shape)})")
                 if s.id == self.gen_canvas.selected_slot_id:
                     sel_row = i
             if sel_row >= 0:
@@ -961,9 +1312,12 @@ class ArtStudioWidget(QWidget):
         if self._syncing_ui:
             return
         tpl = self.canvas.template
-        tpl.name = self.ed_tpl_name.text().strip() or tpl.name
-        tpl.target_media_type = self.cb_target_media.currentText()
-        tpl.template_blend_mode = self.cb_tpl_blend.currentText()
+        new_name = self.ed_tpl_name.text().strip() or tpl.name
+        new_blend = self.cb_tpl_blend.currentText()
+        if new_name == tpl.name and new_blend == tpl.template_blend_mode:
+            return
+        tpl.name = new_name
+        tpl.template_blend_mode = new_blend
         self._mark_dirty()
         self.canvas.update()
 
@@ -973,13 +1327,23 @@ class ArtStudioWidget(QWidget):
         slot = self.canvas._find_slot(self.canvas.selected_slot_id)
         if slot is None:
             return
-        new_name = self.ed_slot_name.text().strip()
-        if new_name and new_name != slot.name:
+        new_name = self.ed_slot_name.text().strip() or slot.name
+        new_blend = self.cb_slot_blend.currentText()
+        new_opacity = self.sp_slot_opacity.value()
+        new_alpha = self.chk_tpl_alpha.isChecked()
+        if (
+            new_name == slot.name
+            and new_blend == slot.blend_mode
+            and abs(new_opacity - slot.opacity) < 1e-6
+            and new_alpha == slot.use_template_alpha_mask
+        ):
+            return
+        if new_name != slot.name:
             slot.name = new_name
             self._sync_ui_from_template()
-        slot.blend_mode = self.cb_slot_blend.currentText()
-        slot.opacity = self.sp_slot_opacity.value()
-        slot.use_template_alpha_mask = self.chk_tpl_alpha.isChecked()
+        slot.blend_mode = new_blend
+        slot.opacity = new_opacity
+        slot.use_template_alpha_mask = new_alpha
         self._mark_dirty()
         self.canvas.update()
 

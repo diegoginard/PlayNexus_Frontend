@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QColor,
     QDragEnterEvent,
     QDropEvent,
+    QFont,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -30,7 +31,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
-from playnexus.services.art_studio import ArtSlot, ArtTemplate
+from playnexus.services.art_studio import ArtSlot, ArtTemplate, build_rounded_polygon_path
 
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
@@ -58,6 +59,7 @@ class ArtStudioCanvas(QWidget):
 
     slot_selected = Signal(str)
     slot_modified = Signal(str)
+    corners_selected = Signal()
     image_dropped_on_slot = Signal(str, str)
     template_image_dropped = Signal(str)
 
@@ -69,6 +71,7 @@ class ArtStudioCanvas(QWidget):
 
         self.template: ArtTemplate = ArtTemplate()
         self.selected_slot_id: Optional[str] = None
+        self.selected_corner_indices: set[int] = set()
         self.show_guides: bool = True
         self.edit_mode: bool = True
 
@@ -104,6 +107,7 @@ class ArtStudioCanvas(QWidget):
     def set_template(self, template: ArtTemplate, reset_view: bool = True) -> None:
         self.template = template
         self.selected_slot_id = template.slots[0].id if template.slots else None
+        self.selected_corner_indices.clear()
         self._undo_stack.clear()
         self._redo_stack.clear()
         if reset_view:
@@ -251,9 +255,7 @@ class ArtStudioCanvas(QWidget):
             fill_c = _SLOT_PALETTE[slot_idx % len(_SLOT_PALETTE)]
             painter.setBrush(fill_c)
             painter.setPen(Qt.PenStyle.NoPen)
-            if slot.shape == "quad" and len(slot.points) >= 4:
-                painter.drawPolygon(QPolygonF([QPointF(p[0], p[1]) for p in slot.points[:4]]))
-            elif slot.shape == "disc" and slot.points:
+            if slot.shape == "disc" and slot.points:
                 cx, cy = slot.points[0][0], slot.points[0][1]
                 path = QPainterPath()
                 path.addEllipse(QPointF(cx, cy), slot.outer_radius, slot.outer_radius)
@@ -262,14 +264,8 @@ class ArtStudioCanvas(QWidget):
                     hole.addEllipse(QPointF(cx, cy), slot.inner_radius, slot.inner_radius)
                     path = path.subtracted(hole)
                 painter.drawPath(path)
-            elif slot.shape == "rounded_rect" and len(slot.points) >= 2:
-                x0, y0 = slot.points[0][0], slot.points[0][1]
-                x1, y1 = slot.points[1][0], slot.points[1][1]
-                painter.drawRoundedRect(
-                    QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)),
-                    slot.corner_radius,
-                    slot.corner_radius,
-                )
+            elif len(slot.points) >= 3:
+                painter.drawPath(build_rounded_polygon_path(slot.points, slot.ensure_corner_radii()))
             painter.restore()
             return
 
@@ -277,26 +273,7 @@ class ArtStudioCanvas(QWidget):
         painter.setOpacity(max(0.0, min(1.0, slot.opacity)))
         painter.setCompositionMode(_composition_mode(slot.blend_mode))
 
-        if slot.shape == "quad" and len(slot.points) >= 4:
-            dst_poly = QPolygonF([QPointF(p[0], p[1]) for p in slot.points[:4]])
-            clip_path = QPainterPath()
-            clip_path.addPolygon(dst_poly)
-            clip_path.closeSubpath()
-            painter.setClipPath(clip_path)
-
-            src_rect = QRectF(0, 0, pm.width(), pm.height())
-            src_poly = QPolygonF([
-                src_rect.topLeft(),
-                src_rect.topRight(),
-                src_rect.bottomRight(),
-                src_rect.bottomLeft(),
-            ])
-            tx = QTransform()
-            if QTransform.quadToQuad(src_poly, dst_poly, tx):
-                painter.setTransform(tx, combine=True)
-                painter.drawPixmap(0, 0, pm)
-
-        elif slot.shape == "disc" and slot.points:
+        if slot.shape == "disc" and slot.points:
             cx, cy = slot.points[0][0], slot.points[0][1]
             r_out = max(4.0, slot.outer_radius)
             r_in = max(0.0, min(r_out - 1.0, slot.inner_radius))
@@ -310,14 +287,37 @@ class ArtStudioCanvas(QWidget):
             target = QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0)
             self._draw_fitted_pixmap(painter, pm, target, slot)
 
-        elif slot.shape == "rounded_rect" and len(slot.points) >= 2:
-            x0, y0 = slot.points[0][0], slot.points[0][1]
-            x1, y1 = slot.points[1][0], slot.points[1][1]
-            rect = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
-            path = QPainterPath()
-            path.addRoundedRect(rect, slot.corner_radius, slot.corner_radius)
-            painter.setClipPath(path)
-            self._draw_fitted_pixmap(painter, pm, rect, slot)
+        elif len(slot.points) >= 3:
+            clip_path = build_rounded_polygon_path(slot.points, slot.ensure_corner_radii())
+            painter.setClipPath(clip_path)
+
+            warped_drawn = False
+            if len(slot.points) == 4:
+                pts = [QPointF(p[0], p[1]) for p in slot.points[:4]]
+                dst_poly = QPolygonF(pts)
+                top_w = math.hypot(pts[1].x() - pts[0].x(), pts[1].y() - pts[0].y())
+                bot_w = math.hypot(pts[2].x() - pts[3].x(), pts[2].y() - pts[3].y())
+                left_h = math.hypot(pts[3].x() - pts[0].x(), pts[3].y() - pts[0].y())
+                right_h = math.hypot(pts[2].x() - pts[1].x(), pts[2].y() - pts[1].y())
+                quad_w = max(8.0, (top_w + bot_w) * 0.5)
+                quad_h = max(8.0, (left_h + right_h) * 0.5)
+                src_rect = QRectF(0.0, 0.0, quad_w, quad_h)
+                src_poly = QPolygonF([
+                    src_rect.topLeft(),
+                    src_rect.topRight(),
+                    src_rect.bottomRight(),
+                    src_rect.bottomLeft(),
+                ])
+                tx = QTransform()
+                if QTransform.quadToQuad(src_poly, dst_poly, tx):
+                    painter.save()
+                    painter.setTransform(tx, combine=True)
+                    self._draw_fitted_pixmap(painter, pm, src_rect, slot)
+                    painter.restore()
+                    warped_drawn = True
+
+            if not warped_drawn:
+                self._draw_fitted_pixmap(painter, pm, clip_path.boundingRect(), slot)
 
         painter.restore()
 
@@ -350,14 +350,7 @@ class ArtStudioCanvas(QWidget):
         painter.setPen(pen)
         painter.setBrush(QColor(0, 212, 255, 24) if is_selected and not slot.sample_image_path else Qt.BrushStyle.NoBrush)
 
-        if slot.shape == "quad" and len(slot.points) >= 4:
-            poly = QPolygonF([QPointF(p[0], p[1]) for p in slot.points[:4]])
-            painter.drawPolygon(poly)
-            if is_selected:
-                for p in slot.points[:4]:
-                    self._draw_handle(painter, QPointF(p[0], p[1]), color)
-
-        elif slot.shape == "disc" and slot.points:
+        if slot.shape == "disc" and slot.points:
             cx, cy = slot.points[0][0], slot.points[0][1]
             painter.drawEllipse(QPointF(cx, cy), slot.outer_radius, slot.outer_radius)
             painter.drawEllipse(QPointF(cx, cy), slot.inner_radius, slot.inner_radius)
@@ -366,18 +359,43 @@ class ArtStudioCanvas(QWidget):
                 self._draw_handle(painter, QPointF(cx + slot.outer_radius, cy), color)
                 self._draw_handle(painter, QPointF(cx, cy - slot.inner_radius), QColor(255, 110, 140))
 
-        elif slot.shape == "rounded_rect" and len(slot.points) >= 2:
-            x0, y0 = slot.points[0][0], slot.points[0][1]
-            x1, y1 = slot.points[1][0], slot.points[1][1]
-            rect = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
-            painter.drawRoundedRect(rect, slot.corner_radius, slot.corner_radius)
-            if is_selected:
-                self._draw_handle(painter, QPointF(x0, y0), color)
-                self._draw_handle(painter, QPointF(x1, y1), color)
+        elif len(slot.points) >= 3:
+            radii = slot.ensure_corner_radii()
+            rounded_path = build_rounded_polygon_path(slot.points, radii)
+            painter.drawPath(rounded_path)
 
-    def _draw_handle(self, painter: QPainter, pos: QPointF, color: QColor) -> None:
-        r = 7.0 / self._zoom
+            if is_selected:
+                if any(r > 0.5 for r in radii):
+                    painter.save()
+                    hull_pen = QPen(QColor(148, 163, 184, 120), 1.2 / self._zoom, Qt.PenStyle.DotLine)
+                    painter.setPen(hull_pen)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawPolygon(QPolygonF([QPointF(p[0], p[1]) for p in slot.points]))
+                    painter.restore()
+
+                lbl_font = QFont()
+                lbl_font.setPixelSize(max(8, int(round(11.0 / self._zoom))))
+                lbl_font.setBold(True)
+                for idx, p in enumerate(slot.points):
+                    pt = QPointF(p[0], p[1])
+                    is_corner_sel = (not slot.uniform_corners) and (idx in self.selected_corner_indices)
+                    h_col = QColor(250, 204, 21) if is_corner_sel else color
+                    self._draw_handle(painter, pt, h_col, highlighted=is_corner_sel)
+                    painter.save()
+                    painter.setFont(lbl_font)
+                    painter.setPen(QColor(250, 204, 21) if is_corner_sel else QColor(226, 232, 240))
+                    offset = 10.0 / self._zoom
+                    painter.drawText(QPointF(pt.x() + offset, pt.y() - offset * 0.4), f"{idx + 1}")
+                    painter.restore()
+
+    def _draw_handle(self, painter: QPainter, pos: QPointF, color: QColor, highlighted: bool = False) -> None:
+        r = (8.5 if highlighted else 7.0) / self._zoom
         painter.save()
+        if highlighted:
+            halo_r = 12.5 / self._zoom
+            painter.setPen(QPen(QColor(250, 204, 21, 190), 1.8 / self._zoom))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(pos, halo_r, halo_r)
         painter.setPen(QPen(QColor(15, 18, 24), 2.0 / self._zoom))
         painter.setBrush(color)
         painter.drawEllipse(pos, r, r)
@@ -420,11 +438,7 @@ class ArtStudioCanvas(QWidget):
     # ------------------------------------------------------------------
     def _hit_test_handle(self, canvas_pt: QPointF, slot: ArtSlot) -> int:
         tol = 12.0 / self._zoom
-        if slot.shape == "quad":
-            for i, p in enumerate(slot.points[:4]):
-                if math.hypot(canvas_pt.x() - p[0], canvas_pt.y() - p[1]) <= tol:
-                    return i
-        elif slot.shape == "disc" and slot.points:
+        if slot.shape == "disc" and slot.points:
             cx, cy = slot.points[0][0], slot.points[0][1]
             pts = [
                 (cx, cy),
@@ -434,27 +448,46 @@ class ArtStudioCanvas(QWidget):
             for i, (hx, hy) in enumerate(pts):
                 if math.hypot(canvas_pt.x() - hx, canvas_pt.y() - hy) <= tol:
                     return i
-        elif slot.shape == "rounded_rect" and len(slot.points) >= 2:
-            for i, p in enumerate(slot.points[:2]):
+        else:
+            for i, p in enumerate(slot.points):
                 if math.hypot(canvas_pt.x() - p[0], canvas_pt.y() - p[1]) <= tol:
                     return i
         return -1
 
+    def _hit_test_edge(self, canvas_pt: QPointF, slot: ArtSlot) -> int:
+        """Devuelve el índice i de la arista (i -> i+1) cercana al clic, o -1."""
+        if slot.shape == "disc" or len(slot.points) < 3:
+            return -1
+        tol = 12.0 / self._zoom
+        n = len(slot.points)
+        px, py = canvas_pt.x(), canvas_pt.y()
+        best_edge = -1
+        best_dist = tol
+        for i in range(n):
+            ax, ay = slot.points[i][0], slot.points[i][1]
+            bx, by = slot.points[(i + 1) % n][0], slot.points[(i + 1) % n][1]
+            dx, dy = bx - ax, by - ay
+            len_sq = dx * dx + dy * dy
+            if len_sq < 1e-6:
+                continue
+            t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / len_sq))
+            proj_x = ax + t * dx
+            proj_y = ay + t * dy
+            dist = math.hypot(px - proj_x, py - proj_y)
+            if dist <= best_dist:
+                best_dist = dist
+                best_edge = i
+        return best_edge
+
     def _hit_test_slot_body(self, canvas_pt: QPointF) -> Optional[ArtSlot]:
         for slot in reversed(self.template.slots):
-            if slot.shape == "quad" and len(slot.points) >= 4:
-                poly = QPolygonF([QPointF(p[0], p[1]) for p in slot.points[:4]])
-                if poly.containsPoint(canvas_pt, Qt.FillRule.OddEvenFill):
-                    return slot
-            elif slot.shape == "disc" and slot.points:
+            if slot.shape == "disc" and slot.points:
                 cx, cy = slot.points[0][0], slot.points[0][1]
                 if math.hypot(canvas_pt.x() - cx, canvas_pt.y() - cy) <= slot.outer_radius:
                     return slot
-            elif slot.shape == "rounded_rect" and len(slot.points) >= 2:
-                x0, y0 = slot.points[0][0], slot.points[0][1]
-                x1, y1 = slot.points[1][0], slot.points[1][1]
-                rect = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
-                if rect.contains(canvas_pt):
+            elif len(slot.points) >= 3:
+                poly = QPolygonF([QPointF(p[0], p[1]) for p in slot.points])
+                if poly.containsPoint(canvas_pt, Qt.FillRule.OddEvenFill):
                     return slot
         return None
 
@@ -467,10 +500,32 @@ class ArtStudioCanvas(QWidget):
             self._drag_start_pan = QPointF(self._pan)
             return
 
+        canvas_pt = self.view_to_canvas(pos)
+
+        # Clic derecho sobre una esquina de un Vector -> eliminar esa esquina (mínimo 3)
+        if event.button() == Qt.MouseButton.RightButton:
+            if self.edit_mode:
+                sel = self._find_slot(self.selected_slot_id)
+                if sel is not None and not sel.locked and sel.shape != "disc" and len(sel.points) > 3:
+                    h_idx = self._hit_test_handle(canvas_pt, sel)
+                    if h_idx >= 0:
+                        self.push_undo()
+                        sel.ensure_corner_radii()
+                        sel.points.pop(h_idx)
+                        sel.corner_radii.pop(h_idx)
+                        self.selected_corner_indices = {
+                            (i - 1 if i > h_idx else i)
+                            for i in self.selected_corner_indices
+                            if i != h_idx
+                        }
+                        self.slot_modified.emit(sel.id)
+                        self.corners_selected.emit()
+                        self.update()
+            return
+
         if event.button() != Qt.MouseButton.LeftButton:
             return
 
-        canvas_pt = self.view_to_canvas(pos)
         if not self.edit_mode:
             hit = self._hit_test_slot_body(canvas_pt)
             if hit is not None:
@@ -487,6 +542,18 @@ class ArtStudioCanvas(QWidget):
         if sel is not None and not sel.locked:
             h_idx = self._hit_test_handle(canvas_pt, sel)
             if h_idx >= 0:
+                if sel.shape != "disc":
+                    mods = event.modifiers()
+                    if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+                        if h_idx in self.selected_corner_indices:
+                            self.selected_corner_indices.discard(h_idx)
+                        else:
+                            self.selected_corner_indices.add(h_idx)
+                        self.corners_selected.emit()
+                        self.update()
+                        return
+                    self.selected_corner_indices = {h_idx}
+                    self.corners_selected.emit()
                 self.push_undo()
                 self._drag_mode = "handle"
                 self._drag_handle_idx = h_idx
@@ -496,8 +563,10 @@ class ArtStudioCanvas(QWidget):
 
         hit = self._hit_test_slot_body(canvas_pt)
         if hit is not None:
-            self.selected_slot_id = hit.id
-            self.slot_selected.emit(hit.id)
+            if self.selected_slot_id != hit.id:
+                self.selected_slot_id = hit.id
+                self.selected_corner_indices.clear()
+                self.slot_selected.emit(hit.id)
             if not hit.locked:
                 self.push_undo()
                 self._drag_mode = "move_slot"
@@ -508,6 +577,28 @@ class ArtStudioCanvas(QWidget):
             self._drag_mode = "pan"
             self._drag_start_view = pos
             self._drag_start_pan = QPointF(self._pan)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self.edit_mode or event.button() != Qt.MouseButton.LeftButton:
+            return
+        sel = self._find_slot(self.selected_slot_id)
+        if sel is None or sel.locked or sel.shape == "disc":
+            return
+        canvas_pt = self.view_to_canvas(event.position())
+        if self._hit_test_handle(canvas_pt, sel) >= 0:
+            return
+        edge_idx = self._hit_test_edge(canvas_pt, sel)
+        if edge_idx >= 0:
+            self.push_undo()
+            sel.ensure_corner_radii()
+            insert_at = edge_idx + 1
+            sel.points.insert(insert_at, [round(canvas_pt.x(), 1), round(canvas_pt.y(), 1)])
+            new_r = max(0.0, float(sel.corner_radius)) if sel.uniform_corners else 0.0
+            sel.corner_radii.insert(insert_at, new_r)
+            self.selected_corner_indices = {insert_at}
+            self.slot_modified.emit(sel.id)
+            self.corners_selected.emit()
+            self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         pos = event.position()
@@ -524,9 +615,7 @@ class ArtStudioCanvas(QWidget):
 
         canvas_pt = self.view_to_canvas(pos)
         if self._drag_mode == "handle":
-            if sel.shape == "quad" and 0 <= self._drag_handle_idx < len(sel.points):
-                sel.points[self._drag_handle_idx] = [round(canvas_pt.x(), 1), round(canvas_pt.y(), 1)]
-            elif sel.shape == "disc" and sel.points:
+            if sel.shape == "disc" and sel.points:
                 cx, cy = sel.points[0][0], sel.points[0][1]
                 if self._drag_handle_idx == 0:
                     sel.points[0] = [round(canvas_pt.x(), 1), round(canvas_pt.y(), 1)]
@@ -534,7 +623,7 @@ class ArtStudioCanvas(QWidget):
                     sel.outer_radius = max(10.0, round(math.hypot(canvas_pt.x() - cx, canvas_pt.y() - cy), 1))
                 elif self._drag_handle_idx == 2:
                     sel.inner_radius = max(0.0, min(sel.outer_radius - 2.0, round(math.hypot(canvas_pt.x() - cx, canvas_pt.y() - cy), 1)))
-            elif sel.shape == "rounded_rect" and 0 <= self._drag_handle_idx < len(sel.points):
+            elif 0 <= self._drag_handle_idx < len(sel.points):
                 sel.points[self._drag_handle_idx] = [round(canvas_pt.x(), 1), round(canvas_pt.y(), 1)]
             self.slot_modified.emit(sel.id)
             self.update()

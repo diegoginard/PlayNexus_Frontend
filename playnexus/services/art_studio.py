@@ -1,8 +1,8 @@
 """PlayNexus Art Studio — Motor de composición, perspectiva y generación en lote.
 
 Permite definir templates reutilizables (.pnart en JSON) con zonas deformables
-(quad de 4 esquinas, disco con agujero central, rectángulo redondeado),
-modos de fusión y exportación individual o masiva usando Pillow + NumPy.
+(vectores poligonales de N esquinas con redondeo global o por esquina, y discos
+con agujero central), modos de fusión y exportación individual o masiva en PySide6.
 """
 
 from __future__ import annotations
@@ -28,9 +28,16 @@ from PySide6.QtGui import (
 )
 
 
-VALID_SHAPES = ("quad", "disc", "rounded_rect")
+VALID_SHAPES = ("vector", "disc")
 VALID_FIT_MODES = ("cover", "contain", "stretch")
 VALID_BLEND_MODES = ("normal", "multiply", "screen")
+
+
+def shape_display_name(shape: str) -> str:
+    """Nombre legible para mostrar en la interfaz."""
+    if shape == "disc":
+        return "Disco"
+    return "Vector"
 
 
 @dataclass
@@ -38,17 +45,18 @@ class ArtSlot:
     """Zona de imagen dentro de un template de Art Studio."""
 
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
-    name: str = "Zona 1"
-    shape: str = "quad"
-    # quad: [[x0,y0], [x1,y1], [x2,y2], [x3,y3]] (TL, TR, BR, BL)
+    name: str = "Vector 1"
+    shape: str = "vector"
+    # vector: [[x0,y0], [x1,y1], ...] (3 o más esquinas; con 4 aplica homografía 3D)
     # disc: [[cx, cy]]
-    # rounded_rect: [[x, y], [x + w, y + h]]
     points: list[list[float]] = field(
         default_factory=lambda: [[100.0, 100.0], [500.0, 100.0], [500.0, 600.0], [100.0, 600.0]]
     )
     outer_radius: float = 250.0
     inner_radius: float = 45.0
-    corner_radius: float = 24.0
+    corner_radius: float = 0.0
+    corner_radii: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0])
+    uniform_corners: bool = True
     fit_mode: str = "cover"
     inner_zoom: float = 1.0
     inner_offset_x: float = 0.0
@@ -60,14 +68,100 @@ class ArtSlot:
     locked: bool = False
     sample_image_path: str = ""
 
+    def ensure_corner_radii(self) -> list[float]:
+        """Sincroniza la longitud de corner_radii con la cantidad de esquinas."""
+        n = len(self.points)
+        default_r = max(0.0, float(self.corner_radius))
+        if not isinstance(self.corner_radii, list):
+            self.corner_radii = [default_r] * n
+        else:
+            self.corner_radii = [max(0.0, float(r)) for r in self.corner_radii]
+            if len(self.corner_radii) < n:
+                fill_r = self.corner_radii[0] if (self.uniform_corners and self.corner_radii) else default_r
+                self.corner_radii.extend([fill_r] * (n - len(self.corner_radii)))
+            elif len(self.corner_radii) > n:
+                self.corner_radii = self.corner_radii[:n]
+        if self.uniform_corners and self.corner_radii:
+            common = max(0.0, float(self.corner_radii[0]))
+            self.corner_radius = common
+            self.corner_radii = [common] * n
+        return self.corner_radii
+
+    def set_vertex_count(self, count: int) -> None:
+        """Ajusta la cantidad de esquinas del vector preservando la forma existente."""
+        if self.shape == "disc":
+            return
+        target = max(3, int(count))
+        self.ensure_corner_radii()
+        while len(self.points) < 3:
+            self.points.append([100.0 + len(self.points) * 120.0, 100.0])
+            self.corner_radii.append(max(0.0, float(self.corner_radius)))
+
+        # Al aumentar esquinas: subdividir la arista más larga para no destruir la alineación
+        while len(self.points) < target:
+            n = len(self.points)
+            best_idx = 0
+            best_len = -1.0
+            for i in range(n):
+                p0 = self.points[i]
+                p1 = self.points[(i + 1) % n]
+                d = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+                if d > best_len:
+                    best_len = d
+                    best_idx = i
+            p0 = self.points[best_idx]
+            p1 = self.points[(best_idx + 1) % n]
+            mid = [round((p0[0] + p1[0]) * 0.5, 1), round((p0[1] + p1[1]) * 0.5, 1)]
+            new_r = (
+                max(0.0, float(self.corner_radius))
+                if self.uniform_corners
+                else round((self.corner_radii[best_idx] + self.corner_radii[(best_idx + 1) % n]) * 0.5, 1)
+            )
+            self.points.insert(best_idx + 1, mid)
+            self.corner_radii.insert(best_idx + 1, new_r)
+
+        # Al reducir esquinas: quitar las últimas esquinas hasta alcanzar target
+        if len(self.points) > target:
+            self.points = self.points[:target]
+            self.corner_radii = self.corner_radii[:target]
+        self.ensure_corner_radii()
+
     def to_dict(self) -> dict:
+        self.ensure_corner_radii()
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict) -> "ArtSlot":
+        raw = dict(data)
+        raw_shape = str(raw.get("shape", "vector"))
+        if raw_shape == "quad":
+            raw["shape"] = "vector"
+            if "corner_radii" not in raw:
+                pts = raw.get("points") or []
+                raw["corner_radii"] = [0.0] * len(pts)
+                raw["corner_radius"] = 0.0
+        elif raw_shape == "rounded_rect":
+            pts = raw.get("points") or [[100.0, 100.0], [500.0, 500.0]]
+            if len(pts) >= 2:
+                x0, y0 = float(pts[0][0]), float(pts[0][1])
+                x1, y1 = float(pts[1][0]), float(pts[1][1])
+                lx0, lx1 = min(x0, x1), max(x0, x1)
+                ly0, ly1 = min(y0, y1), max(y0, y1)
+                pts4 = [[lx0, ly0], [lx1, ly0], [lx1, ly1], [lx0, ly1]]
+            else:
+                pts4 = [[100.0, 100.0], [500.0, 100.0], [500.0, 500.0], [100.0, 500.0]]
+            cr = max(0.0, float(raw.get("corner_radius", 24.0)))
+            raw["shape"] = "vector"
+            raw["points"] = pts4
+            raw["corner_radius"] = cr
+            raw["corner_radii"] = [cr, cr, cr, cr]
+            raw["uniform_corners"] = True
+
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
-        filtered = {k: v for k, v in data.items() if k in valid_fields}
-        return cls(**filtered)
+        filtered = {k: v for k, v in raw.items() if k in valid_fields}
+        slot = cls(**filtered)
+        slot.ensure_corner_radii()
+        return slot
 
 
 @dataclass
@@ -81,7 +175,6 @@ class ArtTemplate:
     template_z_index: int = 10
     template_opacity: float = 1.0
     template_blend_mode: str = "normal"
-    target_media_type: str = "boxart"
     slots: list[ArtSlot] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -93,7 +186,6 @@ class ArtTemplate:
             "template_z_index": int(self.template_z_index),
             "template_opacity": float(self.template_opacity),
             "template_blend_mode": self.template_blend_mode,
-            "target_media_type": self.target_media_type,
             "slots": [s.to_dict() for s in self.slots],
         }
 
@@ -109,7 +201,6 @@ class ArtTemplate:
             template_z_index=int(data.get("template_z_index", 10)),
             template_opacity=float(data.get("template_opacity", 1.0)),
             template_blend_mode=str(data.get("template_blend_mode", "normal")),
-            target_media_type=str(data.get("target_media_type", "boxart")),
             slots=slots,
         )
 
@@ -198,6 +289,115 @@ def _draw_fitted_qimage(
     painter.drawImage(draw_rect, src_img, QRectF(src_img.rect()))
 
 
+def build_rounded_polygon_path(
+    points: Sequence[Sequence[float]],
+    radii: Optional[Sequence[float]] = None,
+    scale: float = 1.0,
+) -> QPainterPath:
+    """Construye un QPainterPath poligonal con redondeo circular independiente por esquina."""
+    path = QPainterPath()
+    n = len(points)
+    if n < 3:
+        return path
+
+    pts = [(float(p[0]) * scale, float(p[1]) * scale) for p in points]
+    r_list = [max(0.0, float(radii[i]) * scale) if (radii and i < len(radii)) else 0.0 for i in range(n)]
+
+    if all(r <= 0.05 for r in r_list):
+        poly = QPolygonF([QPointF(x, y) for x, y in pts])
+        path.addPolygon(poly)
+        path.closeSubpath()
+        return path
+
+    # Calcular vectores unitarios, largos de arista y distancia tangente deseada en cada esquina
+    u_vecs: list[tuple[float, float]] = []
+    v_vecs: list[tuple[float, float]] = []
+    prev_lens: list[float] = []
+    next_lens: list[float] = []
+    thetas: list[float] = []
+    cutbacks: list[float] = []
+
+    for i in range(n):
+        px, py = pts[i]
+        prev_x, prev_y = pts[(i - 1) % n]
+        next_x, next_y = pts[(i + 1) % n]
+
+        ux, uy = prev_x - px, prev_y - py
+        vx, vy = next_x - px, next_y - py
+        l_prev = math.hypot(ux, uy)
+        l_next = math.hypot(vx, vy)
+        prev_lens.append(l_prev)
+        next_lens.append(l_next)
+
+        if l_prev < 1e-4 or l_next < 1e-4 or r_list[i] <= 0.05:
+            u_vecs.append((0.0, 0.0))
+            v_vecs.append((0.0, 0.0))
+            thetas.append(0.0)
+            cutbacks.append(0.0)
+            continue
+
+        ux /= l_prev
+        uy /= l_prev
+        vx /= l_next
+        vy /= l_next
+        u_vecs.append((ux, uy))
+        v_vecs.append((vx, vy))
+
+        dot = max(-1.0, min(1.0, ux * vx + uy * vy))
+        alpha = math.acos(dot)
+        theta = math.pi - alpha  # giro exterior en la esquina
+        thetas.append(theta)
+        if alpha < 1e-3 or theta < 1e-3:
+            cutbacks.append(0.0)
+        else:
+            tan_half = max(0.15, math.tan(alpha * 0.5))
+            cutbacks.append(r_list[i] / tan_half)
+
+    # Limitar simétricamente los recortes para que esquinas vecinas nunca se solapen
+    clamped_d: list[float] = []
+    for i in range(n):
+        d = cutbacks[i]
+        if d <= 0.0:
+            clamped_d.append(0.0)
+            continue
+        d_prev = cutbacks[(i - 1) % n]
+        d_next = cutbacks[(i + 1) % n]
+        f_prev = prev_lens[i] / max(1e-6, d_prev + d) if (d_prev + d) > prev_lens[i] else 1.0
+        f_next = next_lens[i] / max(1e-6, d + d_next) if (d + d_next) > next_lens[i] else 1.0
+        clamped_d.append(d * min(1.0, f_prev, f_next))
+
+    # Trazar contorno con curvas cúbicas circulares exactas en cada esquina redondeada
+    for i in range(n):
+        px, py = pts[i]
+        d = clamped_d[i]
+        theta = thetas[i]
+        if d <= 0.05 or theta <= 1e-3:
+            pt = QPointF(px, py)
+            if i == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+        else:
+            ux, uy = u_vecs[i]
+            vx, vy = v_vecs[i]
+            ax, ay = px + ux * d, py + uy * d
+            bx, by = px + vx * d, py + vy * d
+            if i == 0:
+                path.moveTo(QPointF(ax, ay))
+            else:
+                path.lineTo(QPointF(ax, ay))
+
+            tan_h = math.tan(theta * 0.5)
+            k = (4.0 / 3.0) * (math.tan(theta * 0.25) / tan_h) if abs(tan_h) > 1e-6 else (2.0 / 3.0)
+            k = max(0.0, min(0.95, k))
+            c1 = QPointF(ax + k * (px - ax), ay + k * (py - ay))
+            c2 = QPointF(bx + k * (px - bx), by + k * (py - by))
+            path.cubicTo(c1, c2, QPointF(bx, by))
+
+    path.closeSubpath()
+    return path
+
+
 def render_slot_layer(
     slot: ArtSlot,
     src_img: QImage,
@@ -206,7 +406,7 @@ def render_slot_layer(
     supersample: int = 2,
     template_img: Optional[QImage] = None,
 ) -> QImage:
-    """Renderiza una zona (quad, disc o rounded_rect) en un QImage RGBA8888."""
+    """Renderiza una zona (vector de N esquinas o disc) en un QImage RGBA8888."""
     ss = max(1, int(supersample))
     ss_w = max(1, int(canvas_w) * ss)
     ss_h = max(1, int(canvas_h) * ss)
@@ -217,26 +417,7 @@ def render_slot_layer(
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-    if slot.shape == "quad" and len(slot.points) >= 4:
-        dst_poly = QPolygonF([QPointF(float(pt[0]) * ss, float(pt[1]) * ss) for pt in slot.points[:4]])
-        clip_path = QPainterPath()
-        clip_path.addPolygon(dst_poly)
-        clip_path.closeSubpath()
-        p.setClipPath(clip_path)
-
-        src_rect = QRectF(0, 0, src_img.width(), src_img.height())
-        src_poly = QPolygonF([
-            src_rect.topLeft(),
-            src_rect.topRight(),
-            src_rect.bottomRight(),
-            src_rect.bottomLeft(),
-        ])
-        tx = QTransform()
-        if QTransform.quadToQuad(src_poly, dst_poly, tx):
-            p.setTransform(tx, combine=True)
-            p.drawImage(0, 0, src_img)
-
-    elif slot.shape == "disc":
+    if slot.shape == "disc":
         cx = (float(slot.points[0][0]) if slot.points else canvas_w / 2.0) * ss
         cy = (float(slot.points[0][1]) if slot.points else canvas_h / 2.0) * ss
         r_out = max(4.0, float(slot.outer_radius) * ss)
@@ -250,17 +431,38 @@ def render_slot_layer(
         p.setClipPath(path)
         _draw_fitted_qimage(p, src_img, QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0), slot)
 
-    else:  # rounded_rect
-        if len(slot.points) >= 2:
-            x0, y0 = float(slot.points[0][0]) * ss, float(slot.points[0][1]) * ss
-            x1, y1 = float(slot.points[1][0]) * ss, float(slot.points[1][1]) * ss
-        else:
-            x0, y0, x1, y1 = 0.0, 0.0, float(ss_w), float(ss_h)
-        rect = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
-        path = QPainterPath()
-        path.addRoundedRect(rect, float(slot.corner_radius) * ss, float(slot.corner_radius) * ss)
-        p.setClipPath(path)
-        _draw_fitted_qimage(p, src_img, rect, slot)
+    elif len(slot.points) >= 3:  # vector (y compatibilidad quad)
+        radii = slot.ensure_corner_radii()
+        clip_path = build_rounded_polygon_path(slot.points, radii, scale=float(ss))
+        p.setClipPath(clip_path)
+
+        warped_drawn = False
+        if len(slot.points) == 4:
+            pts_ss = [QPointF(float(pt[0]) * ss, float(pt[1]) * ss) for pt in slot.points[:4]]
+            dst_poly = QPolygonF(pts_ss)
+            top_w = math.hypot(pts_ss[1].x() - pts_ss[0].x(), pts_ss[1].y() - pts_ss[0].y())
+            bot_w = math.hypot(pts_ss[2].x() - pts_ss[3].x(), pts_ss[2].y() - pts_ss[3].y())
+            left_h = math.hypot(pts_ss[3].x() - pts_ss[0].x(), pts_ss[3].y() - pts_ss[0].y())
+            right_h = math.hypot(pts_ss[2].x() - pts_ss[1].x(), pts_ss[2].y() - pts_ss[1].y())
+            quad_w = max(8.0, (top_w + bot_w) * 0.5)
+            quad_h = max(8.0, (left_h + right_h) * 0.5)
+            src_rect = QRectF(0.0, 0.0, quad_w, quad_h)
+            src_poly = QPolygonF([
+                src_rect.topLeft(),
+                src_rect.topRight(),
+                src_rect.bottomRight(),
+                src_rect.bottomLeft(),
+            ])
+            tx = QTransform()
+            if QTransform.quadToQuad(src_poly, dst_poly, tx):
+                p.save()
+                p.setTransform(tx, combine=True)
+                _draw_fitted_qimage(p, src_img, src_rect, slot)
+                p.restore()
+                warped_drawn = True
+
+        if not warped_drawn:
+            _draw_fitted_qimage(p, src_img, clip_path.boundingRect(), slot)
 
     p.end()
 
