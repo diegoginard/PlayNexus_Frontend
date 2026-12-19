@@ -716,6 +716,7 @@ class FrontendSettingsWidget(QWidget):
                 name = r["name"]
                 is_menu = (r["list_type"] == "menu") if "list_type" in r.keys() else False
                 is_filtered = (r["list_type"] == "filtered") if "list_type" in r.keys() else False
+                is_combined = (r["list_type"] == "combined") if "list_type" in r.keys() else False
 
                 no_plat = tr("frontend.no_platform", "No platform")
                 if is_menu:
@@ -732,6 +733,16 @@ class FrontendSettingsWidget(QWidget):
                     text = tr(
                         "frontend.startup_item_filtered",
                         "⚡ [Filtered List]  {name}  ({count} games) — {platform}",
+                        name=name,
+                        count=g_count,
+                        platform=plat,
+                    )
+                elif is_combined:
+                    g_count = r.get("game_count", 0)
+                    plat = r.get("platform") or tr("frontend.multi_platform", "Multi-system")
+                    text = tr(
+                        "frontend.startup_item_combined",
+                        "🧩 [Combined List]  {name}  ({count} games) — {platform}",
                         name=name,
                         count=g_count,
                         platform=plat,

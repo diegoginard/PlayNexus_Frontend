@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QFrame, QSlider, QCheckBox, QFileDialog, QMessageBox,
     QAbstractItemView, QProgressBar, QSizePolicy, QListWidget,
     QListWidgetItem, QApplication, QMenu, QLayout, QLayoutItem, QDialog,
-    QToolButton, QRadioButton, QStyle, QStyleOptionSlider
+    QToolButton, QRadioButton, QStyle, QStyleOptionSlider, QGroupBox, QFormLayout
 )
 
 from playnexus.db import Database
@@ -34,6 +34,7 @@ from playnexus.i18n import tr
 from playnexus.services.media import clear_media_cache, IMAGE_EXTS, VIDEO_EXTS
 from playnexus.services.rom_manager import (
     AuditSummary,
+    ExportRomsMediaResult,
     GameDeletionPlan,
     MediaRequirementSpec,
     OrphanMediaFile,
@@ -46,6 +47,7 @@ from playnexus.services.rom_manager import (
     delete_game_and_assets,
     delete_media_file,
     export_audit_csv,
+    export_list_roms_and_media,
     find_fuzzy_media_candidates,
     format_file_size,
     get_list_folder_for_media_key,
@@ -1514,11 +1516,20 @@ class RomManagerWidget(QWidget):
         self.btn_export.clicked.connect(self._export_report)
         self.btn_export.setEnabled(False)
 
+        self.btn_export_files = QPushButton(tr("rom_mgr.btn_export_files", "📦 Export ROMs / Media…"))
+        self.btn_export_files.setMinimumHeight(34)
+        self.btn_export_files.setToolTip(
+            tr("rom_mgr.tip_export_files", "Copy or move ROMs and their media files to a chosen folder")
+        )
+        self.btn_export_files.clicked.connect(self._open_export_roms_media)
+        self.btn_export_files.setEnabled(False)
+
         for btn in (
             self.btn_scan,
             self.btn_scrape,
             self.btn_toolkit,
             self.btn_export,
+            self.btn_export_files,
         ):
             actions_flow.addWidget(btn)
         top_vbox.addWidget(actions_bar)
@@ -1690,6 +1701,9 @@ class RomManagerWidget(QWidget):
             count_txt = tr("rom_mgr.list_count_systems", "{count} systems", count=len(self.db.get_menu_items(lid)))
         elif ltype == "filtered":
             icon = "⚡"
+            count_txt = tr("rom_mgr.list_count_games", "{count} games", count=rd.get("game_count", 0))
+        elif ltype == "combined":
+            icon = "🧩"
             count_txt = tr("rom_mgr.list_count_games", "{count} games", count=rd.get("game_count", 0))
         else:
             icon = "🎮"
@@ -1968,6 +1982,7 @@ class RomManagerWidget(QWidget):
         self.btn_scan.setText(tr("rom_mgr.btn_scan_media", "🔍  Scan Media"))
         self._summary = summary
         self.btn_export.setEnabled(summary.total_roms > 0)
+        self.btn_export_files.setEnabled(summary.total_roms > 0 and summary.list_type != "menu")
         self.btn_scrape.setEnabled(summary.total_roms > 0 and summary.list_type != "menu")
 
         self._update_summary_banner()
@@ -2875,6 +2890,7 @@ class RomManagerWidget(QWidget):
 
         self._selected_game_id = next_gid
         self.btn_export.setEnabled(s.total_roms > 0)
+        self.btn_export_files.setEnabled(s.total_roms > 0 and s.list_type != "menu")
         self.btn_scrape.setEnabled(s.total_roms > 0 and s.list_type != "menu")
         self._recompute_summary_counts()
         self._update_summary_banner()
@@ -3029,6 +3045,33 @@ class RomManagerWidget(QWidget):
             )
         except Exception as exc:
             QMessageBox.critical(self, tr("rom_mgr.export_err_title", "Export Error"), str(exc))
+
+    def _open_export_roms_media(self):
+        row = self._current_list_row()
+        if not row or not self._summary:
+            QMessageBox.information(
+                self,
+                tr("rom_mgr.scan_required_title", "Scan Required"),
+                tr("rom_mgr.scan_required_msg", "Scan a list against a layout first."),
+            )
+            return
+        if self._summary.list_type == "menu":
+            return
+
+        self.previewer.stop_and_release(flush_events=True)
+        dlg = ExportRomsMediaDialog(
+            db=self.db,
+            list_row=row,
+            all_roms=self._summary.results,
+            visible_roms=self._visible_filtered_roms or self._summary.results,
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.mutated_db or dlg.moved_media:
+            clear_media_cache()
+            self.list_updated.emit(int(row["id"]))
+            self.games_metadata_updated.emit(int(row["id"]))
+            self.start_scan()
 
     # -----------------------------------------------------------------
     # SCRAPER ONLINE INTEGRADO
@@ -3194,3 +3237,310 @@ class RomManagerWidget(QWidget):
             )
             return
         ManualViewerDialog(pdf, game_title=g.get("title", ""), db=self.db, parent=self).exec()
+
+
+class _ExportRomsMediaWorker(QThread):
+    """Hilo en segundo plano para copiar o mover ROMs y sus archivos media."""
+
+    progress = Signal(int, int, str)
+    finished_ok = Signal(object)
+
+    def __init__(
+        self,
+        db: Database,
+        list_id: int | None,
+        roms: list[RomAuditResult],
+        rom_mode: str,
+        roms_dest_dir: str,
+        media_mode: str,
+        media_dest_dir: str,
+        overwrite: bool,
+        update_db_paths: bool,
+        update_media_db_paths: bool,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._db = db
+        self._list_id = list_id
+        self._roms = roms
+        self._rom_mode = rom_mode
+        self._roms_dest_dir = roms_dest_dir
+        self._media_mode = media_mode
+        self._media_dest_dir = media_dest_dir
+        self._overwrite = overwrite
+        self._update_db_paths = update_db_paths
+        self._update_media_db_paths = update_media_db_paths
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        res = export_list_roms_and_media(
+            self._db,
+            self._roms,
+            list_id=self._list_id,
+            rom_mode=self._rom_mode,
+            roms_dest_dir=self._roms_dest_dir,
+            media_mode=self._media_mode,
+            media_dest_dir=self._media_dest_dir,
+            overwrite=self._overwrite,
+            update_db_paths=self._update_db_paths,
+            update_media_db_paths=self._update_media_db_paths,
+            progress_cb=lambda cur, tot, msg: self.progress.emit(cur, tot, msg),
+            cancel_check=lambda: self._cancelled,
+        )
+        self.finished_ok.emit(res)
+
+
+class ExportRomsMediaDialog(QDialog):
+    """Diálogo para copiar o mover ROMs y/o sus archivos media a carpetas elegidas."""
+
+    def __init__(
+        self,
+        db: Database,
+        list_row: dict[str, Any],
+        all_roms: list[RomAuditResult],
+        visible_roms: list[RomAuditResult],
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.db = db
+        self.list_row = list_row
+        self.all_roms = all_roms
+        self.visible_roms = visible_roms
+        self._worker: _ExportRomsMediaWorker | None = None
+        self.mutated_db = False
+        self.moved_media = False
+
+        self.setWindowTitle(
+            tr("rom_mgr.exp_dlg.title", "Export / Move ROMs & Media — {name}", name=list_row.get("name", ""))
+        )
+        self.setMinimumWidth(560)
+        self._build_ui()
+        self._update_state()
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+
+        # 1. Alcance
+        scope_grp = QGroupBox(tr("rom_mgr.exp_dlg.scope_grp", "Scope"))
+        scope_form = QFormLayout(scope_grp)
+        self.scope_combo = QComboBox()
+        self.scope_combo.addItem(
+            tr("rom_mgr.exp_dlg.scope_all", "All ROMs in list ({count})", count=len(self.all_roms)),
+            "all",
+        )
+        self.scope_combo.addItem(
+            tr("rom_mgr.exp_dlg.scope_visible", "Only currently filtered/visible ROMs ({count})", count=len(self.visible_roms)),
+            "visible",
+        )
+        scope_form.addRow(tr("rom_mgr.exp_dlg.scope_lbl", "ROMs to process:"), self.scope_combo)
+        root.addWidget(scope_grp)
+
+        # 2. ROMs
+        roms_grp = QGroupBox(tr("rom_mgr.exp_dlg.roms_grp", "ROM Files"))
+        roms_form = QFormLayout(roms_grp)
+
+        self.rom_mode_combo = QComboBox()
+        self.rom_mode_combo.addItem(tr("rom_mgr.exp_dlg.mode_none", "Do not export ROMs"), "none")
+        self.rom_mode_combo.addItem(tr("rom_mgr.exp_dlg.mode_copy_roms", "📋 Copy ROMs to destination"), "copy")
+        self.rom_mode_combo.addItem(tr("rom_mgr.exp_dlg.mode_move_roms", "✂️ Move (cut) ROMs to destination"), "move")
+        self.rom_mode_combo.setCurrentIndex(1)
+        self.rom_mode_combo.currentIndexChanged.connect(self._update_state)
+        roms_form.addRow(tr("rom_mgr.exp_dlg.action_lbl", "Action:"), self.rom_mode_combo)
+
+        rom_dir_row = QHBoxLayout()
+        self.rom_dest_edit = QLineEdit()
+        self.rom_dest_edit.setPlaceholderText(tr("rom_mgr.exp_dlg.rom_dest_ph", "Choose destination folder for ROMs…"))
+        self.rom_dest_edit.textChanged.connect(self._update_state)
+        self.rom_browse_btn = QPushButton(tr("dlg.btn.browse", "Browse…"))
+        self.rom_browse_btn.clicked.connect(self._pick_rom_dest)
+        rom_dir_row.addWidget(self.rom_dest_edit, 1)
+        rom_dir_row.addWidget(self.rom_browse_btn)
+        roms_form.addRow(tr("rom_mgr.exp_dlg.dest_lbl", "Destination folder:"), rom_dir_row)
+
+        self.chk_update_db = QCheckBox(
+            tr("rom_mgr.exp_dlg.update_db", "Update ROM paths in PlayNexus list after moving")
+        )
+        self.chk_update_db.setChecked(True)
+        roms_form.addRow("", self.chk_update_db)
+        root.addWidget(roms_grp)
+
+        # 3. Media
+        media_grp = QGroupBox(tr("rom_mgr.exp_dlg.media_grp", "Media Files (Box Art, Wheel, Video, etc.)"))
+        media_form = QFormLayout(media_grp)
+
+        self.media_mode_combo = QComboBox()
+        self.media_mode_combo.addItem(tr("rom_mgr.exp_dlg.mode_none_media", "Do not export media"), "none")
+        self.media_mode_combo.addItem(tr("rom_mgr.exp_dlg.mode_copy_media", "📋 Copy media to destination"), "copy")
+        self.media_mode_combo.addItem(tr("rom_mgr.exp_dlg.mode_move_media", "✂️ Move (cut) media to destination"), "move")
+        self.media_mode_combo.setCurrentIndex(1)
+        self.media_mode_combo.currentIndexChanged.connect(self._update_state)
+        media_form.addRow(tr("rom_mgr.exp_dlg.action_lbl", "Action:"), self.media_mode_combo)
+
+        media_dir_row = QHBoxLayout()
+        self.media_dest_edit = QLineEdit()
+        self.media_dest_edit.setPlaceholderText(
+            tr("rom_mgr.exp_dlg.media_dest_ph", "Choose root folder for media (subfolders boxart, wheel, video… will be created)…")
+        )
+        self.media_dest_edit.textChanged.connect(self._update_state)
+        self.media_browse_btn = QPushButton(tr("dlg.btn.browse", "Browse…"))
+        self.media_browse_btn.clicked.connect(self._pick_media_dest)
+        media_dir_row.addWidget(self.media_dest_edit, 1)
+        media_dir_row.addWidget(self.media_browse_btn)
+        media_form.addRow(tr("rom_mgr.exp_dlg.dest_lbl", "Destination folder:"), media_dir_row)
+
+        self.chk_update_media_db = QCheckBox(
+            tr("rom_mgr.exp_dlg.update_media_db", "Update media folder paths in PlayNexus list after moving")
+        )
+        self.chk_update_media_db.setChecked(True)
+        media_form.addRow("", self.chk_update_media_db)
+        root.addWidget(media_grp)
+
+        # 4. Opciones
+        self.chk_overwrite = QCheckBox(tr("rom_mgr.exp_dlg.overwrite", "Overwrite existing files in destination"))
+        self.chk_overwrite.setChecked(False)
+        root.addWidget(self.chk_overwrite)
+
+        # 5. Progreso
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setVisible(False)
+        root.addWidget(self.progress_bar)
+
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet("color: #9aa5b5; font-size: 8.5pt;")
+        self.status_lbl.setWordWrap(True)
+        root.addWidget(self.status_lbl)
+
+        # 6. Botones
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        self.btn_cancel = QPushButton(tr("common.close", "Close"))
+        self.btn_cancel.clicked.connect(self._on_cancel)
+        self.btn_start = QPushButton(tr("rom_mgr.exp_dlg.start_btn", "▶ Start Export"))
+        self.btn_start.setObjectName("primary")
+        self.btn_start.clicked.connect(self._start_export)
+        btn_row.addWidget(self.btn_cancel)
+        btn_row.addWidget(self.btn_start)
+        root.addLayout(btn_row)
+
+    def _pick_rom_dest(self):
+        d = QFileDialog.getExistingDirectory(self, tr("rom_mgr.exp_dlg.pick_rom_dir", "Select destination folder for ROMs"))
+        if d:
+            self.rom_dest_edit.setText(d)
+
+    def _pick_media_dest(self):
+        d = QFileDialog.getExistingDirectory(self, tr("rom_mgr.exp_dlg.pick_media_dir", "Select destination folder for Media"))
+        if d:
+            self.media_dest_edit.setText(d)
+
+    def _update_state(self):
+        rom_mode = self.rom_mode_combo.currentData()
+        media_mode = self.media_mode_combo.currentData()
+
+        rom_active = rom_mode in ("copy", "move")
+        self.rom_dest_edit.setEnabled(rom_active)
+        self.rom_browse_btn.setEnabled(rom_active)
+        self.chk_update_db.setEnabled(rom_mode == "move")
+
+        media_active = media_mode in ("copy", "move")
+        self.media_dest_edit.setEnabled(media_active)
+        self.media_browse_btn.setEnabled(media_active)
+        self.chk_update_media_db.setEnabled(media_mode == "move")
+
+        rom_ok = (not rom_active) or bool(self.rom_dest_edit.text().strip())
+        media_ok = (not media_active) or bool(self.media_dest_edit.text().strip())
+        any_active = rom_active or media_active
+        self.btn_start.setEnabled(any_active and rom_ok and media_ok and self._worker is None)
+
+    def _start_export(self):
+        rom_mode = self.rom_mode_combo.currentData()
+        media_mode = self.media_mode_combo.currentData()
+        roms = self.visible_roms if self.scope_combo.currentData() == "visible" else self.all_roms
+        if not roms:
+            return
+
+        if rom_mode == "move" or media_mode == "move":
+            ans = QMessageBox.question(
+                self,
+                tr("rom_mgr.exp_dlg.confirm_move_title", "Confirm Move"),
+                tr(
+                    "rom_mgr.exp_dlg.confirm_move_msg",
+                    "You selected to MOVE (cut) files from their current location.\n"
+                    "Are you sure you want to continue?",
+                ),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                return
+
+        self.progress_bar.setRange(0, len(roms))
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
+        self.btn_start.setEnabled(False)
+        self.btn_cancel.setText(tr("common.cancel", "Cancel"))
+
+        self._worker = _ExportRomsMediaWorker(
+            db=self.db,
+            list_id=int(self.list_row["id"]) if self.list_row.get("id") else None,
+            roms=list(roms),
+            rom_mode=rom_mode,
+            roms_dest_dir=self.rom_dest_edit.text().strip(),
+            media_mode=media_mode,
+            media_dest_dir=self.media_dest_edit.text().strip(),
+            overwrite=self.chk_overwrite.isChecked(),
+            update_db_paths=self.chk_update_db.isChecked(),
+            update_media_db_paths=self.chk_update_media_db.isChecked(),
+            parent=self,
+        )
+        self._worker.progress.connect(self._on_progress)
+        self._worker.finished_ok.connect(self._on_finished)
+        self._worker.start()
+
+    def _on_progress(self, cur: int, tot: int, title: str):
+        self.progress_bar.setMaximum(max(1, tot))
+        self.progress_bar.setValue(cur)
+        self.status_lbl.setText(f"[{cur}/{tot}] {title}")
+
+    def _on_finished(self, res: ExportRomsMediaResult):
+        self._worker = None
+        self.btn_cancel.setText(tr("common.close", "Close"))
+        self._update_state()
+
+        if res.db_updated > 0:
+            self.mutated_db = True
+        if res.media_moved > 0:
+            self.moved_media = True
+
+        summary_msg = tr(
+            "rom_mgr.exp_dlg.done_summary",
+            "ROMs copied: {rc} · ROMs moved: {rm} · ROMs skipped: {rs} · ROMs missing: {rmiss}\n"
+            "Media copied: {mc} · Media moved: {mm} · Media skipped: {ms}",
+            rc=res.roms_copied,
+            rm=res.roms_moved,
+            rs=res.roms_skipped,
+            rmiss=res.roms_missing,
+            mc=res.media_copied,
+            mm=res.media_moved,
+            ms=res.media_skipped,
+        )
+        if res.errors:
+            summary_msg += "\n\n" + tr("rom_mgr.exp_dlg.errors_hdr", "Errors ({count}):", count=len(res.errors))
+            summary_msg += "\n" + "\n".join(res.errors[:10])
+        self.status_lbl.setText(summary_msg)
+
+        QMessageBox.information(
+            self,
+            tr("rom_mgr.exp_dlg.done_title", "Export Finished"),
+            summary_msg,
+        )
+
+    def _on_cancel(self):
+        if self._worker and self._worker.isRunning():
+            self._worker.cancel()
+            self.btn_cancel.setEnabled(False)
+            return
+        self.reject()

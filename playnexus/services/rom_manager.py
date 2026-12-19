@@ -11,7 +11,7 @@ import os
 import re
 import shutil
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable
@@ -499,13 +499,44 @@ def audit_list_media(
         present = 0
 
         for spec in specs:
-            if spec.folder_exists:
-                norm_dir = os.path.normcase(os.path.abspath(spec.folder_path))
-                by_stem = folder_indices.get(norm_dir, {})
-            else:
-                by_stem = {}
+            raw_gf = str(game.get(spec.db_field) or "").strip() if spec.db_field else ""
+            cand_folders = [p.strip() for p in raw_gf.split(";") if p.strip()] if raw_gf else (
+                [spec.folder_path] if spec.folder_path else []
+            )
 
-            slot_res, m_stems = _match_slot_from_index(spec, by_stem, cand_stems, primary_stem, game)
+            if len(cand_folders) <= 1 and (not cand_folders or cand_folders[0] == spec.folder_path):
+                if spec.folder_exists:
+                    norm_dir = os.path.normcase(os.path.abspath(spec.folder_path))
+                    by_stem = folder_indices.get(norm_dir, {})
+                else:
+                    by_stem = {}
+                slot_res, m_stems = _match_slot_from_index(spec, by_stem, cand_stems, primary_stem, game)
+            else:
+                slot_res = None
+                m_stems = set()
+                fallback_pair = None
+                for cf in cand_folders:
+                    cf_exists = bool(cf and os.path.isdir(cf))
+                    if cf_exists:
+                        norm_dir = os.path.normcase(os.path.abspath(cf))
+                        if norm_dir not in folder_indices:
+                            folder_indices[norm_dir] = _scan_folder_index(cf)
+                        by_stem = folder_indices[norm_dir]
+                    else:
+                        by_stem = {}
+                    eff_spec = replace(spec, folder_path=cf, folder_exists=cf_exists)
+                    cand_res, cand_m = _match_slot_from_index(eff_spec, by_stem, cand_stems, primary_stem, game)
+                    if cand_res.status in ("ok", "wrong_ext"):
+                        slot_res, m_stems = cand_res, cand_m
+                        break
+                    if fallback_pair is None or (fallback_pair[0].status == "no_folder" and cf_exists):
+                        fallback_pair = (cand_res, cand_m)
+                if slot_res is None:
+                    if fallback_pair is not None:
+                        slot_res, m_stems = fallback_pair
+                    else:
+                        slot_res, m_stems = _match_slot_from_index(spec, {}, cand_stems, primary_stem, game)
+
             matched_stems[spec.key].update(m_stems)
             slots_res[spec.key] = slot_res
 
@@ -1456,3 +1487,159 @@ def ensure_media_folders_for_list(
         db.update_list(int(list_row["id"]), **updates)
         clear_media_cache()
     return sorted(updates.keys())
+
+
+@dataclass
+class ExportRomsMediaResult:
+    """Resumen de la exportación/movimiento de ROMs y archivos media."""
+
+    roms_copied: int = 0
+    roms_moved: int = 0
+    roms_skipped: int = 0
+    roms_missing: int = 0
+    media_copied: int = 0
+    media_moved: int = 0
+    media_skipped: int = 0
+    db_updated: int = 0
+    errors: list[str] = field(default_factory=list)
+    cancelled: bool = False
+
+
+def export_list_roms_and_media(
+    db: Any,
+    roms: list[RomAuditResult],
+    *,
+    list_id: int | None = None,
+    rom_mode: str = "none",
+    roms_dest_dir: str = "",
+    media_mode: str = "none",
+    media_dest_dir: str = "",
+    overwrite: bool = False,
+    update_db_paths: bool = False,
+    update_media_db_paths: bool = False,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> ExportRomsMediaResult:
+    """
+    Exporta (copia o mueve) las ROMs y/o los archivos media de cada ROM de una lista
+    hacia las carpetas de destino elegidas por el usuario.
+    """
+    res = ExportRomsMediaResult()
+    total = len(roms)
+    if total == 0:
+        return res
+
+    rom_dst_root = Path(roms_dest_dir) if (rom_mode in ("copy", "move") and roms_dest_dir) else None
+    media_dst_root = Path(media_dest_dir) if (media_mode in ("copy", "move") and media_dest_dir) else None
+
+    if rom_dst_root is not None:
+        rom_dst_root.mkdir(parents=True, exist_ok=True)
+    if media_dst_root is not None:
+        media_dst_root.mkdir(parents=True, exist_ok=True)
+
+    seen_media_ops: set[tuple[str, str]] = set()
+    moved_media_slots: set[str] = set()
+
+    for idx, rom in enumerate(roms):
+        if cancel_check and cancel_check():
+            res.cancelled = True
+            break
+
+        if progress_cb:
+            progress_cb(idx + 1, total, rom.title or rom.stem or "")
+
+        # 1. Exportar / Mover ROM
+        if rom_dst_root is not None and not rom.is_menu_target:
+            src_str = str(rom.rom_path or "").strip()
+            if not src_str or not os.path.exists(src_str):
+                res.roms_missing += 1
+            else:
+                src_p = Path(src_str)
+                dst_p = rom_dst_root / src_p.name
+                try:
+                    same_path = src_p.resolve() == dst_p.resolve()
+                except OSError:
+                    same_path = os.path.normcase(str(src_p)) == os.path.normcase(str(dst_p))
+
+                if same_path:
+                    res.roms_skipped += 1
+                elif dst_p.exists() and not overwrite:
+                    res.roms_skipped += 1
+                else:
+                    try:
+                        if dst_p.exists() and overwrite:
+                            if dst_p.is_dir():
+                                shutil.rmtree(dst_p)
+                            else:
+                                dst_p.unlink()
+                        if rom_mode == "copy":
+                            if src_p.is_dir():
+                                shutil.copytree(src_p, dst_p, dirs_exist_ok=True)
+                            else:
+                                shutil.copy2(src_p, dst_p)
+                            res.roms_copied += 1
+                        elif rom_mode == "move":
+                            shutil.move(str(src_p), str(dst_p))
+                            res.roms_moved += 1
+                            if update_db_paths and db is not None and rom.game_id:
+                                db.update_game(rom.game_id, rom_path=str(dst_p).replace("\\", "/"))
+                                res.db_updated += 1
+                    except Exception as exc:
+                        res.errors.append(f"ROM '{src_p.name}': {exc}")
+
+        # 2. Exportar / Mover archivos Media de la ROM
+        if media_dst_root is not None:
+            for slot_key, slot_res in (rom.slots or {}).items():
+                if cancel_check and cancel_check():
+                    res.cancelled = True
+                    break
+                m_path = str(slot_res.file_path or "").strip()
+                if not m_path or not os.path.isfile(m_path):
+                    continue
+                src_m = Path(m_path)
+                sub_dir = media_dst_root / slot_key
+                dst_m = sub_dir / src_m.name
+                op_key = (os.path.normcase(str(src_m)), os.path.normcase(str(dst_m)))
+                if op_key in seen_media_ops:
+                    continue
+                seen_media_ops.add(op_key)
+
+                try:
+                    same_m = src_m.resolve() == dst_m.resolve()
+                except OSError:
+                    same_m = os.path.normcase(str(src_m)) == os.path.normcase(str(dst_m))
+
+                if same_m:
+                    res.media_skipped += 1
+                    continue
+                if dst_m.exists() and not overwrite:
+                    res.media_skipped += 1
+                    continue
+
+                try:
+                    sub_dir.mkdir(parents=True, exist_ok=True)
+                    if dst_m.exists() and overwrite:
+                        dst_m.unlink()
+                    if media_mode == "copy":
+                        shutil.copy2(src_m, dst_m)
+                        res.media_copied += 1
+                    elif media_mode == "move":
+                        shutil.move(str(src_m), str(dst_m))
+                        res.media_moved += 1
+                        moved_media_slots.add(slot_key)
+                except Exception as exc:
+                    res.errors.append(f"Media [{slot_key}] '{src_m.name}': {exc}")
+
+    if media_mode == "move" and update_media_db_paths and db is not None and list_id and media_dst_root is not None and moved_media_slots:
+        media_updates: dict[str, str] = {}
+        for sk in moved_media_slots:
+            db_field = get_db_field_for_media_key(sk)
+            if db_field:
+                media_updates[db_field] = str(media_dst_root / sk).replace("\\", "/")
+        if media_updates:
+            db.update_list(int(list_id), **media_updates)
+            res.db_updated += len(media_updates)
+
+    if media_mode == "move" or (rom_mode == "move" and update_db_paths):
+        clear_media_cache()
+    return res

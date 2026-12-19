@@ -137,8 +137,10 @@ def format_play_time(seconds: object) -> str:
 
 def _sort_games_in_place(items: list, sort_mode: str = "title") -> None:
     """Ordena una lista de juegos según `sort_mode`, desempatando siempre por título A-Z."""
-    items.sort(key=lambda item: (item.get("title") or "").lower())
     mode = str(sort_mode or "title").strip().lower()
+    if mode == "manual":
+        return
+    items.sort(key=lambda item: (item.get("title") or "").lower())
     if mode == "last_played_desc":
         items.sort(key=lambda item: str(item.get("last_played") or ""), reverse=True)
     elif mode == "play_count_desc":
@@ -452,6 +454,8 @@ class _PlainTextStore:
                     last_played = parts[22].strip() if len(parts) > 22 else ""
                     tags = parts[23].strip() if len(parts) > 23 else ""
                     manual_file_path = parts[24].strip().replace("\\", "/") if len(parts) > 24 else ""
+                    orig_lid_str = parts[25].strip() if len(parts) > 25 else ""
+                    origin_list_id = int(orig_lid_str) if orig_lid_str.isdigit() else None
                     if not sourcefile and xml_metadata and xml_metadata != "{}":
                         try:
                             _m = json.loads(xml_metadata)
@@ -487,6 +491,7 @@ class _PlainTextStore:
                         "last_played": last_played,
                         "tags": tags,
                         "manual_file_path": manual_file_path,
+                        "origin_list_id": origin_list_id,
                     }
                     self.games_by_id[gid] = g_dict
                     self.games_by_list[lid].append(g_dict)
@@ -629,7 +634,7 @@ class _PlainTextStore:
         lines.append(
             "# id;rom_name;title;rom_path;year;manufacturer;genre;players;cloneof;rating;crc;"
             "emulator_override_id;launch_arguments;cover_path;notes;xml_metadata;created_at;sourcefile;bezel_hud_mode;"
-            "is_favorite;play_count;play_time_seconds;last_played;tags;manual_file_path"
+            "is_favorite;play_count;play_time_seconds;last_played;tags;manual_file_path;origin_list_id"
         )
         for g in self.games_by_list.get(lid, []):
             row_fields = [
@@ -658,6 +663,7 @@ class _PlainTextStore:
                 _escape_field(g.get("last_played", "")),
                 _escape_field(g.get("tags", "")),
                 _escape_field(g.get("manual_file_path", "")),
+                _escape_field("" if g.get("origin_list_id") is None else g.get("origin_list_id")),
             ]
             lines.append(";".join(row_fields))
 
@@ -945,6 +951,7 @@ class Database:
         """Elimina una lista y su archivo .txt en lists/."""
         lid = int(list_id)
         if lid in self._store.game_lists:
+            deleted_def_emu = self._store.game_lists[lid].get("default_emulator_id")
             for g in self._store.games_by_list.pop(lid, []):
                 self._store.games_by_id.pop(g["id"], None)
             del self._store.game_lists[lid]
@@ -957,6 +964,12 @@ class Database:
                 if other_lst.get("source_list_id") == lid:
                     other_lst["source_list_id"] = None
                     self._store._dirty_lists.add(other_id)
+                for og in self._store.games_by_list.get(other_id, []):
+                    if og.get("origin_list_id") == lid:
+                        if not og.get("emulator_override_id") and deleted_def_emu:
+                            og["emulator_override_id"] = deleted_def_emu
+                        og["origin_list_id"] = None
+                        self._store._dirty_lists.add(other_id)
             self._store._dirty_lists.add(lid)
             self._store.flush()
         return lid
@@ -1024,34 +1037,55 @@ class Database:
 
         out: list[RowDict] = []
         for g in games:
+            orig_id = g.get("origin_list_id")
+            orig_lst = self._store.game_lists.get(int(orig_id)) if orig_id else None
+            orig_name = orig_lst.get("name", "") if orig_lst else ""
+            orig_plat = (orig_lst.get("platform") or orig_name) if orig_lst else ""
+
             if term:
                 haystack = (
                     f"{g.get('title', '')} {g.get('rom_path', '')} {g.get('rom_name', '')} "
                     f"{g.get('manufacturer', '')} {g.get('year', '')} {g.get('genre', '')} "
-                    f"{g.get('sourcefile', '')} {g.get('tags', '')}"
+                    f"{g.get('sourcefile', '')} {g.get('tags', '')} {orig_name} {orig_plat}"
                 ).lower()
                 if term not in haystack:
                     continue
 
             d = RowDict(g)
-            d["default_emulator_id"] = def_emu_id
-            d["platform"] = lst.get("platform", "")
-            d["boxart_path"] = lst.get("boxart_path", "")
-            d["flyer_path"] = lst.get("flyer_path", "")
-            d["wheel_path"] = lst.get("wheel_path", "")
-            d["video_path"] = lst.get("video_path", "")
-            d["cartart_path"] = lst.get("cartart_path", "")
-            d["cabinet_path"] = lst.get("cabinet_path", "")
-            d["marquee_path"] = lst.get("marquee_path", "")
-            d["bezel_path"] = lst.get("bezel_path", "")
-            d["manual_path"] = lst.get("manual_path", "")
-            d["media_path"] = lst.get("media_path", "")
+            d["origin_list_name"] = orig_name
+            orig_def_emu_id = orig_lst.get("default_emulator_id") if orig_lst else None
+            d["default_emulator_id"] = orig_def_emu_id if orig_def_emu_id else def_emu_id
+            d["platform"] = orig_plat or lst.get("platform", "")
+
+            for mk in (
+                "boxart_path",
+                "flyer_path",
+                "wheel_path",
+                "video_path",
+                "cartart_path",
+                "cabinet_path",
+                "marquee_path",
+                "bezel_path",
+                "bezel_hud_path",
+                "manual_path",
+                "media_path",
+            ):
+                own_p = str(lst.get(mk) or "").strip()
+                orig_p = str(orig_lst.get(mk) or "").strip() if orig_lst else ""
+                if own_p and orig_p and own_p.lower() != orig_p.lower():
+                    d[mk] = f"{own_p};{orig_p}"
+                else:
+                    d[mk] = own_p or orig_p
 
             ovr_id = g.get("emulator_override_id")
             ovr_emu = self._store.emulators.get(ovr_id) if ovr_id else None
+            orig_emu = self._store.emulators.get(orig_def_emu_id) if orig_def_emu_id else None
             if ovr_emu:
                 d["effective_name"] = ovr_emu["name"]
                 d["source"] = "juego"
+            elif orig_emu:
+                d["effective_name"] = orig_emu["name"]
+                d["source"] = "lista_origen"
             elif base_emu_name:
                 d["effective_name"] = base_emu_name
                 d["source"] = "lista"
@@ -1077,6 +1111,12 @@ class Database:
             emu_ovr = int(emu_ovr)
         else:
             emu_ovr = None
+
+        orig_lid = fields.get("origin_list_id")
+        if orig_lid is not None and str(orig_lid).strip().isdigit():
+            orig_lid = int(str(orig_lid).strip())
+        else:
+            orig_lid = None
 
         g_dict = {
             "id": gid,
@@ -1105,6 +1145,7 @@ class Database:
             "last_played": str(fields.get("last_played") or ""),
             "tags": str(fields.get("tags") or "").strip(),
             "manual_file_path": str(fields.get("manual_file_path") or "").strip().replace("\\", "/"),
+            "origin_list_id": orig_lid,
         }
         self._store.games_by_id[gid] = g_dict
         self._store.games_by_list.setdefault(lid, []).append(g_dict)

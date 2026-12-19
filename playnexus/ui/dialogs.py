@@ -95,6 +95,7 @@ _FILTER_OP_I18N: dict[str, tuple[str, str]] = {
 
 _SORT_MODE_I18N: dict[str, tuple[str, str]] = {
     "title": ("dlg.sort.title", "Alphabetical by title (A-Z)"),
+    "manual": ("dlg.sort.manual", "Manual order (custom collection order)"),
     "last_played_desc": ("dlg.sort.last_played_desc", "Recently played (latest session first)"),
     "play_count_desc": ("dlg.sort.play_count_desc", "Most played (highest play count)"),
     "play_time_desc": ("dlg.sort.play_time_desc", "Most accumulated playtime"),
@@ -170,8 +171,11 @@ class ListDialog(QDialog):
         self.initial_menu_items = initial_menu_items or []
         self.db = db or getattr(parent, "db", None)
         self.filter_rule_rows = []
+        self._combined_pool: list[dict] | None = None
+        self._combined_filtered_matches: list[dict] = []
+        self._combined_selected_games: list[dict] = []
         self.setWindowTitle(tr("dlg.list.title_edit", "Edit list / menu") if existing else tr("dlg.list.title_new", "Create new list / menu"))
-        self.setMinimumWidth(640)
+        self.setMinimumWidth(700)
         self.normalized_exts = ""
 
         # Layout principal del diálogo
@@ -205,6 +209,7 @@ class ListDialog(QDialog):
         self.type_combo.addItem(tr("dlg.list.type_games", "🎮 Game list (ROMs & emulator)"), "games")
         self.type_combo.addItem(tr("dlg.list.type_menu", "🧭 Systems menu (List of lists)"), "menu")
         self.type_combo.addItem(tr("dlg.list.type_filtered", "⚡ Filtered list (from another list)"), "filtered")
+        self.type_combo.addItem(tr("dlg.list.type_combined", "🧩 Combined list (Games from multiple lists)"), "combined")
         self.type_combo.currentIndexChanged.connect(self._on_type_changed)
         form.addRow(tr("dlg.list.type_label", "List type"), self.type_combo)
 
@@ -417,6 +422,127 @@ class ListDialog(QDialog):
 
         scroll_layout.addWidget(self.menu_settings_group)
 
+        # 3b. Grupo para Lista Combinada (Selección individual de juegos de múltiples listas)
+        self.combined_settings_group = QGroupBox(tr("dlg.list.combined_group", "Games in this Combined Collection"))
+        comb_vbox = QVBoxLayout(self.combined_settings_group)
+        comb_vbox.setSpacing(8)
+
+        comb_hint = QLabel(
+            tr(
+                "dlg.list.combined_hint",
+                "Pick individual games from any of your lists to build a multi-system collection "
+                "(e.g., Mario Bros, Street Fighter). Each game automatically inherits the emulator, "
+                "artwork, videos, manuals, and Bezel HUD from its original console list.",
+            )
+        )
+        comb_hint.setStyleSheet("color: #aab1c0; font-size: 8.5pt;")
+        comb_hint.setWordWrap(True)
+        comb_vbox.addWidget(comb_hint)
+
+        comb_top_form = QFormLayout()
+        comb_top_form.setSpacing(6)
+        self.combined_sort_combo = QComboBox()
+        for s_key, s_label in SORT_MODES:
+            self.combined_sort_combo.addItem(_tr_from_map(_SORT_MODE_I18N, s_key, s_label), s_key)
+        comb_top_form.addRow(tr("dlg.list.sort_mode_label", "Game order"), self.combined_sort_combo)
+        comb_vbox.addLayout(comb_top_form)
+
+        comb_filter_row = QHBoxLayout()
+        comb_filter_row.setSpacing(6)
+        self.combined_list_filter = QComboBox()
+        self.combined_list_filter.addItem(tr("dlg.list.combined_all_lists", "📚 All lists"), None)
+        excluded_comb_id = self.existing.get("id") if self.existing else None
+        for l_item in self.all_lists:
+            if l_item["id"] == excluded_comb_id or l_item.get("list_type") in ("menu", "combined"):
+                continue
+            self.combined_list_filter.addItem(f"🎮 {l_item['name']}", l_item["id"])
+        self.combined_list_filter.currentIndexChanged.connect(self._refresh_combined_available_games)
+
+        self.combined_search_edit = QLineEdit()
+        self.combined_search_edit.setClearButtonEnabled(True)
+        self.combined_search_edit.setPlaceholderText(
+            tr("dlg.list.combined_search_ph", "🔎 Search game across lists (e.g., Mario)…")
+        )
+        self.combined_search_edit.textChanged.connect(self._refresh_combined_available_games)
+
+        comb_filter_row.addWidget(self.combined_list_filter, 1)
+        comb_filter_row.addWidget(self.combined_search_edit, 2)
+        comb_vbox.addLayout(comb_filter_row)
+
+        comb_panels_row = QHBoxLayout()
+        comb_panels_row.setSpacing(10)
+
+        # Panel izquierdo: Juegos disponibles
+        avail_col = QVBoxLayout()
+        avail_col.setSpacing(4)
+        self.combined_avail_lbl = QLabel(tr("dlg.list.combined_avail_header", "<b>Available games ({count})</b>", count=0))
+        avail_col.addWidget(self.combined_avail_lbl)
+
+        self.combined_avail_list = QListWidget()
+        self.combined_avail_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.combined_avail_list.setMinimumHeight(220)
+        self.combined_avail_list.setStyleSheet(
+            "QListWidget { background-color: #171a23; border: 1px solid #2a3143; border-radius: 6px; padding: 4px; }"
+            "QListWidget::item { padding: 4px; border-radius: 4px; }"
+            "QListWidget::item:hover { background-color: #23293a; }"
+            "QListWidget::item:selected { background-color: #5d48d9; color: white; }"
+        )
+        self.combined_avail_list.itemDoubleClicked.connect(lambda _: self._add_selected_to_combined())
+        avail_col.addWidget(self.combined_avail_list, 1)
+
+        avail_btns = QHBoxLayout()
+        avail_btns.setSpacing(4)
+        btn_comb_add = QPushButton(tr("dlg.list.combined_add_sel", "＋ Add selected"))
+        btn_comb_add.clicked.connect(self._add_selected_to_combined)
+        btn_comb_add_all = QPushButton(tr("dlg.list.combined_add_all", "＋ Add all results"))
+        btn_comb_add_all.clicked.connect(self._add_all_filtered_to_combined)
+        avail_btns.addWidget(btn_comb_add)
+        avail_btns.addWidget(btn_comb_add_all)
+        avail_col.addLayout(avail_btns)
+
+        # Panel derecho: Juegos seleccionados en la colección
+        sel_col = QVBoxLayout()
+        sel_col.setSpacing(4)
+        self.combined_sel_lbl = QLabel(tr("dlg.list.combined_sel_header", "<b>In this list ({count})</b>", count=0))
+        sel_col.addWidget(self.combined_sel_lbl)
+
+        self.combined_sel_list = QListWidget()
+        self.combined_sel_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.combined_sel_list.setMinimumHeight(220)
+        self.combined_sel_list.setStyleSheet(
+            "QListWidget { background-color: #171a23; border: 1px solid #2a3143; border-radius: 6px; padding: 4px; }"
+            "QListWidget::item { padding: 4px; border-radius: 4px; }"
+            "QListWidget::item:hover { background-color: #23293a; }"
+            "QListWidget::item:selected { background-color: #0284c7; color: white; }"
+        )
+        sel_col.addWidget(self.combined_sel_list, 1)
+
+        sel_btns = QHBoxLayout()
+        sel_btns.setSpacing(4)
+        btn_comb_up = QPushButton("▲")
+        btn_comb_up.setFixedWidth(34)
+        btn_comb_up.setToolTip(tr("dlg.list.move_up", "▲ Move Up"))
+        btn_comb_up.clicked.connect(lambda: self._move_combined_item(-1))
+        btn_comb_down = QPushButton("▼")
+        btn_comb_down.setFixedWidth(34)
+        btn_comb_down.setToolTip(tr("dlg.list.move_down", "▼ Move Down"))
+        btn_comb_down.clicked.connect(lambda: self._move_combined_item(1))
+        btn_comb_rem = QPushButton(tr("dlg.list.combined_remove_sel", "✕ Remove"))
+        btn_comb_rem.clicked.connect(self._remove_selected_from_combined)
+        btn_comb_clear = QPushButton(tr("dlg.list.clear_folders_btn", "Clear all"))
+        btn_comb_clear.clicked.connect(self._clear_combined_selection)
+        sel_btns.addWidget(btn_comb_up)
+        sel_btns.addWidget(btn_comb_down)
+        sel_btns.addWidget(btn_comb_rem, 1)
+        sel_btns.addWidget(btn_comb_clear)
+        sel_col.addLayout(sel_btns)
+
+        comb_panels_row.addLayout(avail_col, 1)
+        comb_panels_row.addLayout(sel_col, 1)
+        comb_vbox.addLayout(comb_panels_row)
+
+        scroll_layout.addWidget(self.combined_settings_group)
+
         # 3. Grupo de Filtros de Juegos (Reglas dinámicas, aplicable a lista común y lista filtrada)
         self.filtered_settings_group = QGroupBox(tr("dlg.list.filters_group_optional", "Game Filters (Optional)"))
         filt_vbox = QVBoxLayout(self.filtered_settings_group)
@@ -611,10 +737,10 @@ class ListDialog(QDialog):
         screen = QGuiApplication.primaryScreen()
         if screen:
             avail_geo = screen.availableGeometry()
-            target_h = min(680, int(avail_geo.height() * 0.85))
-            self.resize(620, target_h)
+            target_h = min(720, int(avail_geo.height() * 0.86))
+            self.resize(740, target_h)
         else:
-            self.resize(620, 650)
+            self.resize(740, 680)
 
         # Poblar listas vinculadas
         self._populate_sublists()
@@ -708,6 +834,16 @@ class ListDialog(QDialog):
                     self.filter_emulator_combo.setCurrentIndex(idx_e)
                 else:
                     self.filter_emulator_combo.setCurrentIndex(0)
+            elif list_type == "combined":
+                sort_val = existing.get("sort_mode") or "title"
+                idx_cs = self.combined_sort_combo.findData(sort_val)
+                if idx_cs >= 0:
+                    self.combined_sort_combo.setCurrentIndex(idx_cs)
+                if self.db and existing.get("id"):
+                    self._combined_selected_games = [
+                        dict(g) for g in self.db.get_games(existing["id"], enriched=True)
+                    ]
+                    self._rebuild_combined_selected_list()
         else:
             self.type_combo.setCurrentIndex(0)
             self._add_filter_rule_row()
@@ -770,10 +906,13 @@ class ListDialog(QDialog):
         curr_type = self.type_combo.currentData()
         is_menu = (curr_type == "menu")
         is_filtered = (curr_type == "filtered")
+        is_combined = (curr_type == "combined")
         is_games = (curr_type == "games")
 
         self.game_settings_group.setVisible(is_games)
         self.menu_settings_group.setVisible(is_menu)
+        if hasattr(self, "combined_settings_group"):
+            self.combined_settings_group.setVisible(is_combined)
         self.filtered_settings_group.setVisible(is_filtered or is_games)
 
         if hasattr(self, "filter_source_label"):
@@ -821,6 +960,205 @@ class ListDialog(QDialog):
             if not self.filter_rule_rows:
                 self._add_filter_rule_row()
             self._on_filter_source_changed()
+        elif is_combined:
+            if not self.platform_edit.text().strip():
+                self.platform_edit.setText(tr("dlg.list.default_combined_platform", "Collection"))
+            self._ensure_combined_pool_loaded()
+            self._refresh_combined_available_games()
+            self._rebuild_combined_selected_list()
+
+    # ------------------------------------------------------------------
+    # Helpers para Lista Combinada (Multi-sistema)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _rom_key(rom_path: object) -> str:
+        s = str(rom_path or "").strip().replace("\\", "/")
+        return s.lower() if s else ""
+
+    def _ensure_combined_pool_loaded(self) -> None:
+        if self._combined_pool is not None:
+            return
+        self._combined_pool = []
+        if not self.db:
+            return
+        excluded_id = self.existing.get("id") if self.existing else None
+        for lst in self.all_lists:
+            lid = lst.get("id")
+            if lid == excluded_id or lst.get("list_type") in ("menu", "combined"):
+                continue
+            lname = lst.get("name") or ""
+            lplat = lst.get("platform") or lname
+            for g in self.db.get_games(lid, enriched=False):
+                gd = dict(g)
+                orig_lid = gd.get("origin_list_id") or lid
+                gd["origin_list_id"] = orig_lid
+                gd["origin_list_name"] = lname
+                gd["_search_blob"] = (
+                    f"{gd.get('title', '')} {gd.get('rom_name', '')} "
+                    f"{gd.get('year', '')} {gd.get('manufacturer', '')} "
+                    f"{gd.get('genre', '')} {lname} {lplat}"
+                ).lower()
+                self._combined_pool.append(gd)
+        self._combined_pool.sort(key=lambda item: ((item.get("title") or "").lower(), (item.get("origin_list_name") or "").lower()))
+
+    def _refresh_combined_available_games(self) -> None:
+        self._ensure_combined_pool_loaded()
+        pool = self._combined_pool or []
+        filter_lid = self.combined_list_filter.currentData() if hasattr(self, "combined_list_filter") else None
+        term = (self.combined_search_edit.text() if hasattr(self, "combined_search_edit") else "").strip().lower()
+        selected_keys = {self._rom_key(g.get("rom_path")) for g in self._combined_selected_games}
+
+        matches: list[dict] = []
+        for g in pool:
+            if filter_lid is not None and g.get("origin_list_id") != filter_lid and g.get("list_id") != filter_lid:
+                continue
+            if self._rom_key(g.get("rom_path")) in selected_keys:
+                continue
+            if term and term not in g.get("_search_blob", ""):
+                continue
+            matches.append(g)
+
+        self._combined_filtered_matches = matches
+        max_display = 500
+        shown = matches[:max_display]
+
+        self.combined_avail_list.setUpdatesEnabled(False)
+        try:
+            self.combined_avail_list.clear()
+            for g in shown:
+                orig_name = g.get("origin_list_name") or ""
+                label = f"{g.get('title', '')}   [{orig_name}]" if orig_name else str(g.get("title", ""))
+                it = QListWidgetItem(label)
+                it.setData(Qt.UserRole, g)
+                it.setToolTip(f"ROM: {g.get('rom_name', '')}\nLista: {orig_name}\nRuta: {g.get('rom_path', '')}")
+                self.combined_avail_list.addItem(it)
+        finally:
+            self.combined_avail_list.setUpdatesEnabled(True)
+
+        if len(matches) > max_display:
+            self.combined_avail_lbl.setText(
+                tr(
+                    "dlg.list.combined_avail_capped",
+                    "<b>Available ({shown} of {total} — filter to narrow down)</b>",
+                    shown=max_display,
+                    total=len(matches),
+                )
+            )
+        else:
+            self.combined_avail_lbl.setText(
+                tr("dlg.list.combined_avail_header", "<b>Available games ({count})</b>", count=len(matches))
+            )
+
+    def _rebuild_combined_selected_list(self) -> None:
+        self.combined_sel_list.setUpdatesEnabled(False)
+        try:
+            self.combined_sel_list.clear()
+            for g in self._combined_selected_games:
+                orig_name = g.get("origin_list_name") or ""
+                if not orig_name and self.db and g.get("origin_list_id"):
+                    orow = self.db.get_list(g["origin_list_id"])
+                    if orow:
+                        orig_name = orow.get("name", "")
+                        g["origin_list_name"] = orig_name
+                label = f"{g.get('title', '')}   [{orig_name}]" if orig_name else str(g.get("title", ""))
+                it = QListWidgetItem(label)
+                it.setData(Qt.UserRole, g)
+                it.setToolTip(f"ROM: {g.get('rom_name', '')}\nLista origen: {orig_name}\nRuta: {g.get('rom_path', '')}")
+                self.combined_sel_list.addItem(it)
+        finally:
+            self.combined_sel_list.setUpdatesEnabled(True)
+
+        self.combined_sel_lbl.setText(
+            tr("dlg.list.combined_sel_header", "<b>In this list ({count})</b>", count=len(self._combined_selected_games))
+        )
+
+    def _add_selected_to_combined(self) -> None:
+        sel_items = self.combined_avail_list.selectedItems()
+        if not sel_items:
+            cur = self.combined_avail_list.currentItem()
+            if cur:
+                sel_items = [cur]
+        if not sel_items:
+            return
+        existing_keys = {self._rom_key(g.get("rom_path")) for g in self._combined_selected_games}
+        added = False
+        for it in sel_items:
+            g = it.data(Qt.UserRole)
+            if not isinstance(g, dict):
+                continue
+            rk = self._rom_key(g.get("rom_path"))
+            if rk and rk not in existing_keys:
+                existing_keys.add(rk)
+                self._combined_selected_games.append(dict(g))
+                added = True
+        if added:
+            self._rebuild_combined_selected_list()
+            self._refresh_combined_available_games()
+
+    def _add_all_filtered_to_combined(self) -> None:
+        if not self._combined_filtered_matches:
+            return
+        if len(self._combined_filtered_matches) > 250:
+            ans = QMessageBox.question(
+                self,
+                tr("dlg.list.combined_bulk_title", "Add multiple games"),
+                tr(
+                    "dlg.list.combined_bulk_msg",
+                    "Do you want to add all {count} filtered games to this combined list?",
+                    count=len(self._combined_filtered_matches),
+                ),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                return
+        existing_keys = {self._rom_key(g.get("rom_path")) for g in self._combined_selected_games}
+        for g in self._combined_filtered_matches:
+            rk = self._rom_key(g.get("rom_path"))
+            if rk and rk not in existing_keys:
+                existing_keys.add(rk)
+                self._combined_selected_games.append(dict(g))
+        self._rebuild_combined_selected_list()
+        self._refresh_combined_available_games()
+
+    def _remove_selected_from_combined(self) -> None:
+        rows = sorted({self.combined_sel_list.row(it) for it in self.combined_sel_list.selectedItems()}, reverse=True)
+        if not rows and self.combined_sel_list.currentRow() >= 0:
+            rows = [self.combined_sel_list.currentRow()]
+        if not rows:
+            return
+        for r in rows:
+            if 0 <= r < len(self._combined_selected_games):
+                self._combined_selected_games.pop(r)
+        self._rebuild_combined_selected_list()
+        self._refresh_combined_available_games()
+
+    def _clear_combined_selection(self) -> None:
+        if not self._combined_selected_games:
+            return
+        self._combined_selected_games.clear()
+        self._rebuild_combined_selected_list()
+        self._refresh_combined_available_games()
+
+    def _move_combined_item(self, delta: int) -> None:
+        row = self.combined_sel_list.currentRow()
+        new_row = row + delta
+        if row < 0 or new_row < 0 or new_row >= len(self._combined_selected_games):
+            return
+        self._combined_selected_games[row], self._combined_selected_games[new_row] = (
+            self._combined_selected_games[new_row],
+            self._combined_selected_games[row],
+        )
+        # Cambiar automáticamente a orden manual para respetar el orden personalizado
+        idx_manual = self.combined_sort_combo.findData("manual")
+        if idx_manual >= 0:
+            self.combined_sort_combo.setCurrentIndex(idx_manual)
+        self._rebuild_combined_selected_list()
+        self.combined_sel_list.setCurrentRow(new_row)
+
+    def selected_combined_games(self) -> list[dict]:
+        """Retorna la lista ordenada de juegos elegidos para una lista combinada."""
+        return [dict(g) for g in self._combined_selected_games]
 
     def _on_smart_preset_activated(self):
         """Aplica reglas, criterio y orden de una colección inteligente predefinida."""
@@ -862,6 +1200,8 @@ class ListDialog(QDialog):
 
     def selected_sort_mode(self) -> str:
         """Retorna el modo de ordenación elegido para la lista."""
+        if hasattr(self, "type_combo") and self.type_combo.currentData() == "combined" and hasattr(self, "combined_sort_combo"):
+            return str(self.combined_sort_combo.currentData() or "title")
         if hasattr(self, "sort_mode_combo"):
             return str(self.sort_mode_combo.currentData() or "title")
         return "title"
@@ -1279,7 +1619,25 @@ class ListDialog(QDialog):
 
         is_menu = (self.type_combo.currentData() == "menu")
         is_filtered = (self.type_combo.currentData() == "filtered")
+        is_combined = (self.type_combo.currentData() == "combined")
         self._refresh_dynamic_filter_fields()
+        if is_combined:
+            if not self._combined_selected_games:
+                answer = QMessageBox.question(
+                    self,
+                    tr("dlg.list.warn_empty_combined_title", "Empty combined list"),
+                    tr(
+                        "dlg.list.warn_empty_combined_msg",
+                        "You haven't added any games to this combined list yet.\n"
+                        "Do you want to create it empty and add games later?",
+                    ),
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if answer != QMessageBox.Yes:
+                    return
+            self.accept()
+            return
         if is_menu:
             checked_count = sum(1 for i in range(self.sublists_list.count()) if self.sublists_list.item(i).checkState() == Qt.Checked)
             if checked_count == 0:

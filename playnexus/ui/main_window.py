@@ -19,7 +19,8 @@ from playnexus.services.library import (
     add_game, parse_extensions_list,
     parse_rom_xml, enrich_game_dict,
     parse_rom_folders, format_rom_folders, sync_filtered_list_games,
-    sync_filtered_lists_for_source, extract_custom_game_properties,
+    sync_filtered_lists_for_source, set_combined_list_games,
+    add_game_to_combined_list, extract_custom_game_properties,
     get_game_field_value,
 )
 from playnexus.services.media import clear_media_cache, is_game_vertical
@@ -658,6 +659,7 @@ class MainWindow(QMainWindow):
         for row in rows:
             is_menu = (row["list_type"] == "menu") if "list_type" in row.keys() else False
             is_filtered = (row["list_type"] == "filtered") if "list_type" in row.keys() else False
+            is_combined = (row["list_type"] == "combined") if "list_type" in row.keys() else False
             if is_menu:
                 menu_items = self.db.get_menu_items(row["id"])
                 display_text = f"🧭 {row['name']} ({len(menu_items)})"
@@ -688,6 +690,19 @@ class MainWindow(QMainWindow):
                         src=src_name,
                         count=row["game_count"],
                         platform=row["platform"] or tr("common.undefined", "Undefined"),
+                        layout=row["layout"],
+                    )
+                )
+            elif is_combined:
+                display_text = f"🧩 {row['name']} ({row['game_count']})"
+                item = QListWidgetItem(display_text)
+                item.setData(Qt.UserRole, row["id"])
+                item.setToolTip(
+                    tr(
+                        "mw.list.combined_tip",
+                        "🧩 Combined List (Multi-system)\nSelected games: {count}\nCollection / Platform: {platform}\nLayout: {layout}",
+                        count=row["game_count"],
+                        platform=row["platform"] or tr("frontend.multi_platform", "Multi-system"),
                         layout=row["layout"],
                     )
                 )
@@ -753,6 +768,7 @@ class MainWindow(QMainWindow):
 
         is_menu = (row["list_type"] == "menu") if "list_type" in row.keys() else False
         is_filtered = (row["list_type"] == "filtered") if "list_type" in row.keys() else False
+        is_combined = (row["list_type"] == "combined") if "list_type" in row.keys() else False
         if is_menu:
             menu_items = self.db.get_menu_items(self.current_list_id)
             self.list_title.setText(f"🧭 {row['name']}")
@@ -784,6 +800,18 @@ class MainWindow(QMainWindow):
                     "mw.list.filtered_meta",
                     "⚡ <b>Filtered List</b> · Source: <b>{src}</b> · {count} matching game(s){plat} · Layout: <b>{layout}</b>",
                     src=src_name, count=g_count, plat=plat_text, layout=row["layout"],
+                )
+            )
+        elif is_combined:
+            self.list_title.setText(f"🧩 {row['name']}")
+            g_count = self.db.count_games(self.current_list_id)
+            current.setText(f"🧩 {row['name']} ({g_count})")
+            plat_text = tr("mw.list.meta_platform", " · Platform: {platform}", platform=row["platform"]) if row["platform"] else ""
+            self.list_meta_label.setText(
+                tr(
+                    "mw.list.combined_meta",
+                    "🧩 <b>Combined List</b> · {count} selected game(s) across lists{plat} · Layout: <b>{layout}</b>",
+                    count=g_count, plat=plat_text, layout=row["layout"],
                 )
             )
         else:
@@ -893,6 +921,14 @@ class MainWindow(QMainWindow):
                     self.refresh_lists(select_id=list_id)
                     self.statusBar().showMessage(
                         tr("mw.list.filtered_created", "Filtered list '{name}' created with {count} matching game(s).", name=name, count=synced),
+                        5000,
+                    )
+                    return
+                elif list_type == "combined":
+                    added_c = set_combined_list_games(self.db, list_id, dialog.selected_combined_games())
+                    self.refresh_lists(select_id=list_id)
+                    self.statusBar().showMessage(
+                        tr("mw.list.combined_created", "Combined list '{name}' created with {count} game(s).", name=name, count=added_c),
                         5000,
                     )
                     return
@@ -1040,6 +1076,14 @@ class MainWindow(QMainWindow):
                         5000,
                     )
                     return
+                elif list_type == "combined":
+                    added_c = set_combined_list_games(self.db, list_id, dialog.selected_combined_games())
+                    self._finish_edit_list_refresh()
+                    self.statusBar().showMessage(
+                        tr("mw.list.combined_updated", "Combined list '{name}' updated with {count} game(s).", name=name, count=added_c),
+                        5000,
+                    )
+                    return
 
                 rom_folders = [f for f in parse_rom_folders(folder) if Path(f).is_dir()]
                 if list_type == "games" and rom_folders and (auto_scan or folders_changed or filters_changed):
@@ -1092,7 +1136,7 @@ class MainWindow(QMainWindow):
         if not self.current_list_id:
             return
         row = self.db.get_list(self.current_list_id)
-        if not row or ("list_type" in row.keys() and row["list_type"] == "menu"):
+        if not row or ("list_type" in row.keys() and row["list_type"] in ("menu", "combined")):
             return
 
         current_xml = row["xml_path"] if ("xml_path" in row.keys() and row["xml_path"]) else ""
@@ -1207,15 +1251,19 @@ class MainWindow(QMainWindow):
 
         is_menu = (row.get("list_type") == "menu")
         is_filtered = (row.get("list_type") == "filtered")
+        is_combined = (row.get("list_type") == "combined")
 
         menu = QMenu(self)
         sync_filt_act = None
+        manage_comb_act = None
         scan_act = None
         add_act = None
         xml_act = None
 
         if is_filtered:
             sync_filt_act = menu.addAction(tr("mw.list_ctx.sync_filtered", "⚡ Sync with source list…"))
+        elif is_combined:
+            manage_comb_act = menu.addAction(tr("mw.list_ctx.manage_combined", "🧩 Select / reorder games…"))
         elif not is_menu:
             scan_act = menu.addAction(tr("mw.list_ctx.scan", "▣ Scan folder…"))
             add_act = menu.addAction(tr("mw.list_ctx.add_files", "＋ Add files…"))
@@ -1229,6 +1277,8 @@ class MainWindow(QMainWindow):
         action = menu.exec(self.list_widget.mapToGlobal(pos))
         if action == sync_filt_act:
             self.sync_filtered_list()
+        elif manage_comb_act and action == manage_comb_act:
+            self.edit_current_list()
         elif action == scan_act:
             self.scan_folder()
         elif action == add_act:
@@ -1534,6 +1584,18 @@ class MainWindow(QMainWindow):
         ra_act = menu.addAction(tr("mw.game_ctx.ra", "🏆 RetroAchievements…"))
         manual_act = menu.addAction(tr("mw.game_ctx.manual", "📖 View PDF Manual…")) if manual_ctx else None
         loc_act = menu.addAction(tr("mw.game_ctx.open_loc", "📂 Open file location"))
+
+        comb_actions = {}
+        combined_lists = [
+            cl for cl in self.db.get_lists(with_counts=False)
+            if cl.get("list_type") == "combined" and cl["id"] != self.current_list_id
+        ]
+        if combined_lists and game_row_ctx:
+            comb_menu = menu.addMenu(tr("mw.game_ctx.add_to_combined", "🧩 Add to combined list"))
+            for cl in combined_lists:
+                act_c = comb_menu.addAction(f"🧩 {cl['name']}")
+                comb_actions[act_c] = cl
+
         menu.addSeparator()
         del_act = menu.addAction(tr("mw.game_ctx.remove", "🗑 Remove from library"))
 
@@ -1550,6 +1612,36 @@ class MainWindow(QMainWindow):
             self._open_selected_game_manual()
         elif action == loc_act:
             self.open_rom_location()
+        elif action in comb_actions:
+            target_cl = comb_actions[action]
+            target_lid = int(target_cl["id"])
+            added_ok = add_game_to_combined_list(self.db, target_lid, game_row_ctx)
+            if added_ok:
+                new_count = self.db.count_games(target_lid)
+                for idx_i in range(self.list_widget.count()):
+                    it_i = self.list_widget.item(idx_i)
+                    if it_i and it_i.data(Qt.UserRole) == target_lid:
+                        it_i.setText(f"🧩 {target_cl['name']} ({new_count})")
+                        break
+                self.statusBar().showMessage(
+                    tr(
+                        "mw.game_ctx.combined_added",
+                        "🧩 '{game}' added to combined list '{list}'.",
+                        game=game_row_ctx.get("title", ""),
+                        list=target_cl["name"],
+                    ),
+                    4000,
+                )
+            else:
+                self.statusBar().showMessage(
+                    tr(
+                        "mw.game_ctx.combined_exists",
+                        "'{game}' is already in combined list '{list}'.",
+                        game=game_row_ctx.get("title", ""),
+                        list=target_cl["name"],
+                    ),
+                    4000,
+                )
         elif action == del_act:
             self.remove_game()
 
@@ -1607,6 +1699,14 @@ class MainWindow(QMainWindow):
 
         # Mostrar propiedades del XML / .pncat / .ini si están disponibles
         meta_parts = []
+        if selected_item.get("origin_list_name"):
+            meta_parts.append(
+                tr(
+                    "mw.details.meta_origin_list",
+                    "<span style='color:#a78bfa;'><b>🧩 Origin:</b></span> {val}",
+                    val=html.escape(str(selected_item["origin_list_name"])),
+                )
+            )
         if game.get("year"):
             meta_parts.append(tr("mw.details.meta_year", "<b>Year:</b> {val}", val=html.escape(str(game["year"]))))
         if game.get("manufacturer"):
@@ -1670,11 +1770,19 @@ class MainWindow(QMainWindow):
 
         emu, source = resolve_emulator(self.db, game_row)
         if emu:
-            source_desc = (
-                tr("mw.details.emu_src_game", "assigned to this game")
-                if source == "juego"
-                else tr("mw.details.emu_src_list", "list default")
-            )
+            if source == "juego":
+                source_desc = tr("mw.details.emu_src_game", "assigned to this game")
+            elif source == "lista_origen":
+                orig_lid = game_row.get("origin_list_id")
+                orig_row = self.db.get_list(orig_lid) if orig_lid else None
+                orig_name = orig_row["name"] if orig_row else ""
+                source_desc = (
+                    tr("mw.details.emu_src_origin", "inherited from '{list}'", list=orig_name)
+                    if orig_name
+                    else tr("mw.details.emu_src_list", "list default")
+                )
+            else:
+                source_desc = tr("mw.details.emu_src_list", "list default")
             self.effective_emu.setText(f"{emu['name']} ({source_desc})")
             self.effective_emu.setStyleSheet("font-weight: 600; color: #4ade80;")
         else:
@@ -1865,6 +1973,22 @@ class MainWindow(QMainWindow):
                 self.sync_filtered_list()
             return
 
+        if row.get("list_type") == "combined":
+            answer = QMessageBox.question(
+                self,
+                tr("mw.scan.combined_title", "Combined List"),
+                tr(
+                    "mw.scan.combined_msg",
+                    "'{name}' is a combined list composed of games selected from other lists.\n\n"
+                    "Do you want to open the game selector to add, remove, or reorder its games?",
+                    name=row["name"],
+                ),
+                QMessageBox.Yes | QMessageBox.No
+            )
+            if answer == QMessageBox.Yes:
+                self.edit_current_list()
+            return
+
         allowed_str = (row["allowed_extensions"] or "").strip()
         if not allowed_str:
             answer = QMessageBox.question(
@@ -1994,6 +2118,22 @@ class MainWindow(QMainWindow):
                     name=row["name"],
                 ),
             )
+            return
+
+        if row.get("list_type") == "combined":
+            answer = QMessageBox.question(
+                self,
+                tr("mw.scan.combined_title", "Combined List"),
+                tr(
+                    "mw.add_files.combined_msg",
+                    "'{name}' is a combined list composed of games from other lists.\n\n"
+                    "Do you want to open the game selector to add games from your existing lists?",
+                    name=row["name"],
+                ),
+                QMessageBox.Yes | QMessageBox.No
+            )
+            if answer == QMessageBox.Yes:
+                self.edit_current_list()
             return
 
         # Construir filtro de archivos sugerido según extensiones de la lista

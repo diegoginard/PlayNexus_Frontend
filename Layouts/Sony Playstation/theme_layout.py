@@ -22,7 +22,7 @@ class ThemeLayout(ConsoleThemeLayout):
         {'key': 'video', 'label': 'Video Snaps', 'extensions': ['.mp4', '.mkv', '.avi', '.webm'], 'required': True},
         {'key': 'wheel', 'label': 'Wheel Logos', 'extensions': ['.png', '.webp'], 'required': True},
         {'key': 'discart', 'label': 'Discos', 'extensions': ['.png', '.webp'], 'required': True},
-        {'key': 'boxart', 'label': 'Box Art / Cajas', 'extensions': ['.png', '.jpg', '.jpeg', '.webp'], 'required': False},
+        {'key': 'boxart', 'label': 'Box Art / Cajas', 'extensions': ['.png', '.jpg', '.jpeg', '.webp'], 'required': True},
     ]
 
     # 2. Fuentes tipográficas

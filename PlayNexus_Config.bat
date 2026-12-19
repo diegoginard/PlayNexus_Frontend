@@ -25,6 +25,7 @@ if not exist ".venv\Scripts\activate.bat" (
     echo [*] Entorno virtual creado exitosamente.
 )
 
+
 call .venv\Scripts\activate.bat
 
 echo [*] Abriendo Configurador de PlayNexus...

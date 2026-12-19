@@ -60,14 +60,23 @@ def _get_folder_index(folder: str | Path | None) -> dict[str, str]:
 
 
 def find_media_file(folder: str | Path | None, base_name: str, extensions: tuple[str, ...]) -> str | None:
-    """Busca en memoria (O(1)) un archivo con base_name y alguna de las extensiones dentro de folder."""
+    """Busca en memoria (O(1)) un archivo con base_name y alguna de las extensiones dentro de folder (soporta ';' para herencia de listas combinadas)."""
     if not folder:
         return None
-    if os.path.isfile(folder):
-        return str(folder).replace("\\", "/")
+    folder_str = str(folder).strip()
+    if ";" in folder_str:
+        for sub_f in folder_str.split(";"):
+            sub_clean = sub_f.strip()
+            if sub_clean:
+                found = find_media_file(sub_clean, base_name, extensions)
+                if found:
+                    return found
+        return None
+    if os.path.isfile(folder_str):
+        return folder_str.replace("\\", "/")
     if not base_name:
         return None
-    file_map = _get_folder_index(folder)
+    file_map = _get_folder_index(folder_str)
     if not file_map:
         return None
 
@@ -279,11 +288,12 @@ def resolve_game_manual_pdf(game_row: dict | None, list_row: dict | None = None)
         return direct.replace("\\", "/")
     rom_path = str(game_row.get("rom_path") or "").strip()
     stem = Path(rom_path).stem if rom_path else str(game_row.get("rom_name") or "").strip()
-    manual_folder = str(
-        (list_row or {}).get("manual_path")
-        or game_row.get("manual_path")
-        or ""
-    ).strip()
+    own_m = str((list_row or {}).get("manual_path") or "").strip()
+    game_m = str(game_row.get("manual_path") or "").strip()
+    if own_m and game_m and own_m.lower() != game_m.lower():
+        manual_folder = f"{own_m};{game_m}"
+    else:
+        manual_folder = own_m or game_m
     if manual_folder and stem:
         return find_media_file(manual_folder, stem, PDF_EXTS)
     return None
@@ -385,35 +395,49 @@ def resolve_game_bezel(db, game: dict | None, list_row: dict | None = None) -> s
         if not list_enabled:
             return None
 
-    # 3. Carpeta seleccionada para el Bezel HUD
-    hud_folder = str(list_row.get("bezel_hud_path") or "").strip()
-    if not hud_folder or not os.path.isdir(hud_folder):
+    # 3. Carpeta seleccionada para el Bezel HUD (con herencia de lista origen en listas combinadas)
+    candidate_folders: list[str] = []
+    own_hud = str(list_row.get("bezel_hud_path") or "").strip()
+    if own_hud and os.path.isdir(own_hud):
+        candidate_folders.append(own_hud)
+    orig_lid = game.get("origin_list_id")
+    if db and orig_lid and orig_lid != list_row.get("id"):
+        try:
+            orig_row = db.get_list(orig_lid)
+            if orig_row:
+                orig_enabled = str(orig_row.get("bezel_hud_enabled", "true")).strip().lower() in ("true", "1")
+                orig_hud = str(orig_row.get("bezel_hud_path") or "").strip()
+                if (game_mode == "enabled" or orig_enabled) and orig_hud and os.path.isdir(orig_hud):
+                    if orig_hud not in candidate_folders:
+                        candidate_folders.append(orig_hud)
+        except Exception:
+            pass
+
+    if not candidate_folders:
         return None
 
-    hud_path_obj = Path(hud_folder)
-
-    # 4. Búsqueda del bezel específico de la ROM (<stem>.png o <rom_name>.png)
     rom_path = game.get("rom_path") or ""
     stem = Path(rom_path).stem if rom_path else ""
     rom_name = game.get("rom_name") or ""
 
-    for name in (stem, rom_name):
-        if name:
-            cand = hud_path_obj / f"{name}.png"
-            if cand.is_file():
-                return str(cand).replace("\\", "/")
+    for hud_folder in candidate_folders:
+        hud_path_obj = Path(hud_folder)
+        # 4. Búsqueda del bezel específico de la ROM (<stem>.png o <rom_name>.png)
+        for name in (stem, rom_name):
+            if name:
+                cand = hud_path_obj / f"{name}.png"
+                if cand.is_file():
+                    return str(cand).replace("\\", "/")
 
-    # 5. Bezel por defecto:
-    # Si el juego es de pantalla vertical, busca primero default_v.png
-    if is_game_vertical(game):
-        default_v = hud_path_obj / "default_v.png"
-        if default_v.is_file():
-            return str(default_v).replace("\\", "/")
+        # 5. Bezel por defecto:
+        if is_game_vertical(game):
+            default_v = hud_path_obj / "default_v.png"
+            if default_v.is_file():
+                return str(default_v).replace("\\", "/")
 
-    # Si no es vertical, o si default_v.png no está presente, busca default.png
-    default_cand = hud_path_obj / "default.png"
-    if default_cand.is_file():
-        return str(default_cand).replace("\\", "/")
+        default_cand = hud_path_obj / "default.png"
+        if default_cand.is_file():
+            return str(default_cand).replace("\\", "/")
 
     return None
 
@@ -456,6 +480,13 @@ def resolve_loading_image(db, game: dict | None, is_exit: bool = False, list_row
     loading_folder = ""
     if list_row:
         loading_folder = str(list_row.get("loading_path") or list_row.get("loading_in_path") or "").strip()
+    if not loading_folder and db and game and game.get("origin_list_id"):
+        try:
+            orig_row = db.get_list(game["origin_list_id"])
+            if orig_row:
+                loading_folder = str(orig_row.get("loading_path") or orig_row.get("loading_in_path") or "").strip()
+        except Exception:
+            pass
 
     if loading_folder:
         p_root = Path(loading_folder)

@@ -6,12 +6,11 @@
   "template_z_index": 10,
   "template_opacity": 1.0,
   "template_blend_mode": "normal",
-  "target_media_type": "boxart",
   "slots": [
     {
       "id": "6c2d18ed",
-      "name": "Portada",
-      "shape": "quad",
+      "name": "Etiqueta frontal",
+      "shape": "vector",
       "points": [
         [
           79.0,
@@ -32,7 +31,14 @@
       ],
       "outer_radius": 250.0,
       "inner_radius": 45.0,
-      "corner_radius": 24.0,
+      "corner_radius": 0.0,
+      "corner_radii": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "uniform_corners": true,
       "fit_mode": "cover",
       "inner_zoom": 1.0,
       "inner_offset_x": 0.0,

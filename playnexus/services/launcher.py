@@ -231,13 +231,19 @@ def resolve_emulator(db, game):
     """
     Determina qué emulador utilizar según la prioridad obligatoria:
     1. Emulador asignado individualmente al juego, si existe.
-    2. Emulador predeterminado de la lista.
-    3. Si ninguno existe, retorna (None, "ninguno").
+    2. Emulador predeterminado de la lista de origen (en listas combinadas multi-sistema).
+    3. Emulador predeterminado de la lista actual.
+    4. Si ninguno existe, retorna (None, "ninguno").
     """
     if game.get("emulator_override_id"):
         row = db.get_emulator(game["emulator_override_id"])
         if row and row.get("id") is not None:
             return row, "juego"
+
+    if game.get("origin_list_id"):
+        row = db.get_default_emulator_for_list(game["origin_list_id"])
+        if row and row.get("id") is not None:
+            return row, "lista_origen"
 
     row = db.get_default_emulator_for_list(game["list_id"])
     if row and row.get("id") is not None:

@@ -1094,6 +1094,7 @@ FILTER_OPERATORS = [
 
 SORT_MODES = [
     ("title", tr("svc.lib.sort.title", "Alphabetical by title (A-Z)")),
+    ("manual", tr("svc.lib.sort.manual", "Manual order (custom collection order)")),
     ("last_played_desc", tr("svc.lib.sort.last_played_desc", "Recently played (latest first)")),
     ("play_count_desc", tr("svc.lib.sort.play_count_desc", "Most played (highest play count)")),
     ("play_time_desc", tr("svc.lib.sort.play_time_desc", "Highest total play time")),
@@ -1324,6 +1325,130 @@ def sync_filtered_lists_for_source(db, source_list_id: int | None = None) -> int
             continue
         total_synced += sync_filtered_list_games(db, lst["id"])
     return total_synced
+
+
+def _norm_rom_key_lib(rom_path: object) -> str:
+    s = str(rom_path or "").strip().replace("\\", "/")
+    return s.lower() if s else ""
+
+
+def set_combined_list_games(db, list_id: int, selected_games: list[dict]) -> int:
+    """
+    Reemplaza el contenido de una lista combinada con `selected_games` en el orden dado,
+    conservando la referencia `origin_list_id` de cada juego y evitando duplicados de ROM.
+    """
+    list_info = db.get_list(list_id)
+    if not list_info or list_info.get("list_type") != "combined":
+        return 0
+
+    existing_by_rom: dict[str, dict] = {}
+    for eg in db.get_games(list_id, enriched=False):
+        rk = _norm_rom_key_lib(eg.get("rom_path"))
+        if rk:
+            existing_by_rom[rk] = dict(eg)
+
+    seen_keys: set[str] = set()
+    final_entries: list[dict] = []
+    for g in selected_games:
+        if not isinstance(g, dict):
+            continue
+        rk = _norm_rom_key_lib(g.get("rom_path"))
+        if not rk or rk in seen_keys:
+            continue
+        seen_keys.add(rk)
+        orig_lid = g.get("origin_list_id") or g.get("list_id")
+        if orig_lid == list_id:
+            orig_lid = g.get("origin_list_id")
+        prev = existing_by_rom.get(rk)
+        merged = dict(g)
+        if prev:
+            # Preservar overrides locales si los tenía dentro de esta colección
+            if prev.get("emulator_override_id") and not merged.get("emulator_override_id"):
+                merged["emulator_override_id"] = prev["emulator_override_id"]
+            if prev.get("bezel_hud_mode") and not merged.get("bezel_hud_mode"):
+                merged["bezel_hud_mode"] = prev["bezel_hud_mode"]
+        merged["origin_list_id"] = orig_lid
+        final_entries.append(merged)
+
+    with db.batch():
+        db.clear_list_games(list_id)
+        for g in final_entries:
+            db.insert_game(
+                list_id,
+                title=g.get("title", ""),
+                rom_path=g.get("rom_path", ""),
+                rom_name=g.get("rom_name", ""),
+                emulator_override_id=g.get("emulator_override_id"),
+                launch_arguments=g.get("launch_arguments", ""),
+                cover_path=g.get("cover_path", ""),
+                notes=g.get("notes", ""),
+                year=g.get("year", ""),
+                manufacturer=g.get("manufacturer", ""),
+                genre=g.get("genre", ""),
+                players=g.get("players", ""),
+                cloneof=g.get("cloneof", ""),
+                rating=g.get("rating", ""),
+                crc=g.get("crc", ""),
+                sourcefile=g.get("sourcefile", ""),
+                bezel_hud_mode=g.get("bezel_hud_mode", ""),
+                xml_metadata=g.get("xml_metadata", "{}"),
+                created_at=g.get("created_at", ""),
+                is_favorite=g.get("is_favorite", 0),
+                play_count=g.get("play_count", 0),
+                play_time_seconds=g.get("play_time_seconds", 0),
+                last_played=g.get("last_played", ""),
+                tags=g.get("tags", ""),
+                manual_file_path=g.get("manual_file_path", ""),
+                origin_list_id=g.get("origin_list_id"),
+            )
+    return len(final_entries)
+
+
+def add_game_to_combined_list(db, combined_list_id: int, game_row: dict) -> bool:
+    """Agrega un juego individual a una lista combinada si aún no figura en ella."""
+    list_info = db.get_list(combined_list_id)
+    if not list_info or list_info.get("list_type") != "combined" or not game_row:
+        return False
+    rk = _norm_rom_key_lib(game_row.get("rom_path"))
+    if not rk:
+        return False
+    for eg in db.get_games(combined_list_id, enriched=False):
+        if _norm_rom_key_lib(eg.get("rom_path")) == rk:
+            return False
+
+    orig_lid = game_row.get("origin_list_id") or game_row.get("list_id")
+    if orig_lid == combined_list_id:
+        orig_lid = game_row.get("origin_list_id")
+
+    db.insert_game(
+        combined_list_id,
+        title=game_row.get("title", ""),
+        rom_path=game_row.get("rom_path", ""),
+        rom_name=game_row.get("rom_name", ""),
+        emulator_override_id=game_row.get("emulator_override_id"),
+        launch_arguments=game_row.get("launch_arguments", ""),
+        cover_path=game_row.get("cover_path", ""),
+        notes=game_row.get("notes", ""),
+        year=game_row.get("year", ""),
+        manufacturer=game_row.get("manufacturer", ""),
+        genre=game_row.get("genre", ""),
+        players=game_row.get("players", ""),
+        cloneof=game_row.get("cloneof", ""),
+        rating=game_row.get("rating", ""),
+        crc=game_row.get("crc", ""),
+        sourcefile=game_row.get("sourcefile", ""),
+        bezel_hud_mode=game_row.get("bezel_hud_mode", ""),
+        xml_metadata=game_row.get("xml_metadata", "{}"),
+        created_at=game_row.get("created_at", ""),
+        is_favorite=game_row.get("is_favorite", 0),
+        play_count=game_row.get("play_count", 0),
+        play_time_seconds=game_row.get("play_time_seconds", 0),
+        last_played=game_row.get("last_played", ""),
+        tags=game_row.get("tags", ""),
+        manual_file_path=game_row.get("manual_file_path", ""),
+        origin_list_id=orig_lid,
+    )
+    return True
 
 
 # ----------------------------------------------------------------------
