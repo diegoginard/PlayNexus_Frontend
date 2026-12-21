@@ -1572,6 +1572,8 @@ def export_list_roms_and_media(
                                 shutil.rmtree(dst_p)
                             else:
                                 dst_p.unlink()
+                        was_file = src_p.is_file()
+                        sibling_dir = (src_p.parent / src_p.stem) if was_file else None
                         if rom_mode == "copy":
                             if src_p.is_dir():
                                 shutil.copytree(src_p, dst_p, dirs_exist_ok=True)
@@ -1584,6 +1586,24 @@ def export_list_roms_and_media(
                             if update_db_paths and db is not None and rom.game_id:
                                 db.update_game(rom.game_id, rom_path=str(dst_p).replace("\\", "/"))
                                 res.db_updated += 1
+
+                        # Si la ROM es un archivo (ej. .zip/.7z) y existe una carpeta hermana con el mismo stem (ej. CHD), copiarla/moverla también
+                        if sibling_dir is not None and sibling_dir.is_dir():
+                            dst_sib = rom_dst_root / sibling_dir.name
+                            try:
+                                same_sib = sibling_dir.resolve() == dst_sib.resolve()
+                            except OSError:
+                                same_sib = os.path.normcase(str(sibling_dir)) == os.path.normcase(str(dst_sib))
+                            if not same_sib and (overwrite or not dst_sib.exists()):
+                                if dst_sib.exists() and overwrite:
+                                    if dst_sib.is_dir():
+                                        shutil.rmtree(dst_sib)
+                                    else:
+                                        dst_sib.unlink()
+                                if rom_mode == "copy":
+                                    shutil.copytree(sibling_dir, dst_sib, dirs_exist_ok=True)
+                                elif rom_mode == "move":
+                                    shutil.move(str(sibling_dir), str(dst_sib))
                     except Exception as exc:
                         res.errors.append(f"ROM '{src_p.name}': {exc}")
 
@@ -1629,6 +1649,9 @@ def export_list_roms_and_media(
                         moved_media_slots.add(slot_key)
                 except Exception as exc:
                     res.errors.append(f"Media [{slot_key}] '{src_m.name}': {exc}")
+
+    if rom_mode == "move" and update_db_paths and db is not None and list_id and rom_dst_root is not None and res.roms_moved > 0:
+        db.update_list(int(list_id), roms_path=str(rom_dst_root).replace("\\", "/"))
 
     if media_mode == "move" and update_media_db_paths and db is not None and list_id and media_dst_root is not None and moved_media_slots:
         media_updates: dict[str, str] = {}

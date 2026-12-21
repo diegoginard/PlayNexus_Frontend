@@ -326,6 +326,7 @@ No se necesita registro manual. El nombre de la carpeta es el identificador del 
 | Layout | Tipo de Soporte | Medios Requeridos | Elementos Destacados |
 |--------|-----------------|-------------------|----------------------|
 | **At-The-Arcade Flex** | Gabinete Arcade | `video`, `wheel`, `cabinet`, `flyer`, `marquee`, `bezel` | Mueble arcade frontal, marquesina iluminada, monitor CRT con scratches y scanlines, flyer deslizante y ruleta curva |
+| **HyperSpin** | Themes HyperSpin (`Theme.xml`) | `wheel`, `video`, `marquee` (Pointers), `bezel` (Themes) | Intérprete universal de themes HyperSpin (carpetas o `.zip`), escalado `1024×768 → 1920×1080`, `Video.png` con `overlayoffsetx/y`, `Artwork1..4` animados y fade de ruleta a los 3 s |
 | **Main Menu** | Menú de Sistemas | `video`, `wheel` | Video temático a pantalla completa, ruleta de logotipos de sistemas y barra inferior |
 | **NEC TurboGrafx-16** | Cartucho (HuCard) | `video`, `wheel`, `cartart` | TV CRT, animación de inserción vertical en consola, tapa de ranura, nave espacial animada |
 | **NEC TurboGrafx-CD** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, giro continuo de disco CD a 60 FPS, carátula dinámica, nave espacial animada |
@@ -350,4 +351,19 @@ El editor **🎨 Layout Studio** (`playnexus/ui/layout_studio/`) opera directame
 - **Introspección en vivo sin diccionarios paralelos:** El Studio instancia silenciosamente `ThemeLayout`, analiza el orden de pintado de `paintEvent` mediante AST y mide la caja delimitadora real (`orig_rect` en espacio canónico `1920x1080`) de cada capa pintada por el layout, incluyendo todos los recursos locales y los compartidos de `gtc-common` (`wheel_shadow.png`, `scanlines_1920.png`, `frame.png`, punteros, etc.).
 - **Persistencia limpia mediante `STUDIO_ELEMENTS`:** Cuando se guardan cambios desde Layout Studio, las constantes originales de `theme_layout.py` se conservan intactas (evitando doble reescalado) y al final del archivo se anexa el bloque `# --- PLAYNEXUS STUDIO OVERRIDES START ---` con `STUDIO_ELEMENTS` e `install_studio_overrides`, aplicando posición, escala, orden Z, visibilidad y deformación de perspectiva de 4 puntos (`corner_pins`) tanto en el Sandbox como en el Frontend.
 - **Restablecimiento y copias de seguridad:** Antes de guardar, Layout Studio crea automáticamente una copia en `Layouts/<NombreTema>/backups/`. El botón `🔄 Restablecer Cambios` restaura la geometría original del `theme_layout.py`.
+
+---
+
+## 14. Layout Universal HyperSpin (`Layouts/HyperSpin/`) — v1.11.0
+
+El layout **`HyperSpin`** (`Layouts/HyperSpin/theme_layout.py` + `playnexus/services/hyperspin_theme.py`) permite reutilizar themes nativos de **HyperSpin** (tanto carpetas descomprimidas como archivos `.zip`) dentro de listas de juegos o Menús de Sistemas:
+
+- **Requerimientos de Medios (`MEDIA_REQUIREMENTS`):**
+  - `wheel`: **Logos Wheel** (ruleta curva con fade automático tras `WHEEL_FADEOUT_DELAY_MS = 3000` ms de inactividad).
+  - `video`: **Carpeta Videos** dedicada para los videos de cada ítem/theme (con fallback al `.mp4` interno del theme si existiera; si no tiene theme/video, no reproduce nada).
+  - `marquee`: **Carpeta Pointers** dedicada por theme (`<Nombre>.png`, fallback a `<Carpeta Pointers>/default.png` y luego a `Layouts/HyperSpin/pointers/default.png`, conservando relación de aspecto y animación).
+  - `bezel`: **Carpeta Themes HyperSpin** donde residen las subcarpetas/zips (`<rom_name>/`, `<NombreSistema>/`, `Default/` o `Theme.xml` directo).
+- **Motor `Theme.xml` (`1024×768 → 1920×1080`):**
+  - Posiciones escaladas al lienzo `1920×1080` y tamaños uniformes (`1080/768`) para evitar deformaciones.
+  - Dibuja `Background`, `Artwork1..4` (con animaciones `fade`, `bounce`, `ease`, `grow`, `start`, `delay`, `time` y `rest` como `hover`, `hover horizontal` y `pulse`), y el bloque `<video>` + marco `Video.png` respetando `below`, `overlaybelow`, `overlayoffsetx` y `overlayoffsety`.
 

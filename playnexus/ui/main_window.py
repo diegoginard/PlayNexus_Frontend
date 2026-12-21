@@ -1376,6 +1376,7 @@ class MainWindow(QMainWindow):
         if not render:
             inst.setFocus()
             return
+        inst.list_info = dict(row_list) if row_list else None
         inst.set_games(self.games_cache)
         matching_ids = {g["id"] for g in self.games_cache} if self.games_cache else set()
         if self.current_game_id and self.current_game_id in matching_ids:
@@ -1505,6 +1506,7 @@ class MainWindow(QMainWindow):
 
         current_layout = self.layout_stack.currentWidget()
         if current_layout:
+            current_layout.list_info = dict(current_list) if current_list else None
             current_layout.set_games(self.games_cache)
             if self.current_game_id:
                 if current_layout.get_selected_game_id() != self.current_game_id:

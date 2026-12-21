@@ -1,6 +1,6 @@
 <a id="english"></a>
 
-# PlayNexus v1.9.13 — Emulation Frontend for Windows
+# PlayNexus v1.11.0 — Emulation Frontend for Windows
 
 > **Language:** **English** | [Español](#spanish)
 
@@ -57,11 +57,13 @@ Running `python build_executables.py` compiles a fast shared `--onedir` build (e
 
 ---
 
-## ✨ What's New in v1.9.x
+## ✨ What's New in v1.11.0
 
-- **🖼️ PlayNexus Art Studio:** Built-in template editor & media generator (`art_studio_templates/`) with two dedicated tabs (**Create Template** with Photoshop-style layer stack, 4-corner perspective warp, disc/ring masks, and precision loupe; **Generate Media** for 1×1 and batch generation).
-- **🎬 On-Demand FFmpeg Downloader:** Download `ffmpeg.exe` directly from **Pro Toolkit** into `tools/ffmpeg/` with SHA-256 verification, keeping the distribution lightweight.
-- **🏆 RetroAchievements Sidebar, Accounts Tab & Runtime:** Dedicated **RetroAchievements** view in the main sidebar with list selector, centralized **Accounts** tab in Settings (ScreenScraper & RetroAchievements), and `RARuntimeSession` lifecycle integration for compatible emulators (e.g. RetroArch).
+- **🌀 Universal HyperSpin Theme Layout (`Layouts/HyperSpin/`):** Run HyperSpin themes (`Theme.xml` from unpacked folders or `.zip` archives) directly in PlayNexus without writing per-system Python code. Scales `1024×768` themes to `1920×1080`, animates `Artwork1..4` (`fade`, `bounce`, `ease`, `grow`, `hover`, `pulse`), frames videos inside `Video.png` respecting `overlayoffsetx`/`overlayoffsety`/`overlaybelow`, supports dedicated **Videos**, **Pointers**, **Themes**, and **Wheel** folders, and auto-fades the wheel after 3 seconds (`WHEEL_FADEOUT_DELAY_MS = 3000`).
+- **🧩 Combined Lists (Multi-System Collections):** Create custom collections (`list_type = combined`) by picking individual games across multiple existing console lists with live search, manual ordering (`▲` / `▼`), and automatic per-game inheritance of each origin console's emulator, artwork, videos, manuals, and Bezel HUD—plus a quick right-click **Add to combined list** shortcut.
+- **📦 Export / Move ROMs & Media (ROM Manager):** Copy or move (cut) ROMs (including sibling `.zip` + CHD folders) and their associated media files (`boxart`, `wheel`, `video`, `cartart`, etc.) from any list to a chosen folder, with optional automatic ROM & media folder path updates in PlayNexus when moving.
+- **🖼️ PlayNexus Art Studio:** Built-in template editor & media generator (`art_studio_templates/`) with **Create Template** (layer stack, Vector corners with per-corner rounding, disc/ring masks, folders) and **Generate Media** (1×1 and batch).
+- **🏆 RetroAchievements Sidebar, Accounts Tab & Runtime:** Dedicated **RetroAchievements** view in the main sidebar, centralized **Accounts** tab in Settings (ScreenScraper & RetroAchievements), and `RARuntimeSession` lifecycle integration.
 
 ---
 
@@ -266,13 +268,23 @@ PlayNexus stores all configuration, translations, and library data in human-read
 
 > **Idioma:** [English](#english) | **Español**
 
-# PlayNexus v1.5.5 — Frontend de Emulación para Windows
+# PlayNexus v1.11.0 — Frontend de Emulación para Windows
 
 ![PlayNexus Logo](PlayNexus_Logo.png)
 
 **PlayNexus** es un frontend modular, rápido y elegante para organizar, visualizar y ejecutar videojuegos retro y modernos mediante emuladores y lanzadores en Windows 10 y Windows 11. Desarrollado con **Python 3.11+**, **PySide6 (Qt)**, motor de **renderizado acelerado por GPU (OpenGL)**, sistema **multi-idioma basado en archivos `.txt` (`lang/`)** y almacenamiento 100 % portable en **texto plano (`.txt`)**.
 
 Su desarrollo toma como referencia funcionalidades y conceptos de **Attract-Mode** y **RocketLauncher**, especialmente en la organización de bibliotecas de videojuegos, gestión de emuladores, configuración de sistemas y automatización del lanzamiento de juegos, incorporando una arquitectura propia, modular y orientada a la portabilidad.
+
+---
+
+## ✨ Novedades en v1.11.0
+
+- **🌀 Layout Universal HyperSpin (`Layouts/HyperSpin/`):** Ejecuta themes de HyperSpin (`Theme.xml` desde carpetas descomprimidas o `.zip`) directamente en PlayNexus sin programar un layout por sistema. Escala coordenadas `1024×768` a `1920×1080`, reproduce animaciones de `Artwork1..4` (`fade`, `bounce`, `ease`, `grow`, `hover`, `pulse`), encuadra el video dentro de `Video.png` respetando `overlayoffsetx`/`overlayoffsety`/`overlaybelow`, admite carpetas dedicadas de **Themes**, **Videos**, **Pointers** y **Wheels**, y oculta la ruleta automáticamente tras 3 segundos de inactividad.
+- **🧩 Listas Combinadas (Colecciones Multisistema):** Crea colecciones personalizadas (`list_type = combined`) eligiendo juegos individuales de varias listas/consolas existentes, con buscador en vivo, orden manual (`▲` / `▼`) y herencia automática por juego del emulador, artes, videos, manuales y Bezel HUD de su consola de origen, además de atajo rápido en el menú contextual (**Agregar a lista combinada**).
+- **📦 Exportar / Mover ROMs y Media (ROM Manager):** Copia o mueve (corta) las ROMs (incluyendo carpetas asociadas como CHD junto a `.zip`) y sus archivos media (`boxart`, `wheel`, `video`, `cartart`, etc.) de una lista hacia la carpeta que elijas, con opción para actualizar automáticamente las rutas de ROMs y carpetas media en PlayNexus al mover.
+- **🖼️ PlayNexus Art Studio:** Editor de plantillas y generador de media integrado (`art_studio_templates/`) con soporte de capas, vectores con redondeo por esquina, máscaras de disco/anillo y carpetas de templates.
+- **🏆 RetroAchievements, Pestaña Cuentas y Runtime:** Vista dedicada en el sidebar derecho, pestaña centralizada **Cuentas** en Configuración (ScreenScraper y RetroAchievements) e integración de sesiones `RARuntimeSession`.
 
 ---
 

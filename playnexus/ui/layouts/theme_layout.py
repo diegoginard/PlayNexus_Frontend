@@ -49,7 +49,7 @@ def _ensure_class_gpu_patched(cls: type[Any], theme_file: Path, cache_key: str, 
 
     def _gpu_patched_init(self, *args, **kwargs):
         orig_init(self, *args, **kwargs)
-        if getattr(self, "_studio_override_installed", False):
+        if getattr(self, "_studio_override_installed", False) or getattr(self, "SKIP_AUTO_STUDIO_OVERRIDES", False):
             return
         try:
             from playnexus.ui.layout_studio.runtime_hook import (
