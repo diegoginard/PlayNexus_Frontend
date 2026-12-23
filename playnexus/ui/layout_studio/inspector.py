@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QPushButton, QGroupBox, QDoubleSpinBox, QSpinBox, QLineEdit, QComboBox,
-    QSlider, QCheckBox, QScrollArea, QFrame, QMenu
+    QSlider, QCheckBox, QScrollArea, QFrame, QMenu, QFileDialog
 )
 
 from playnexus.i18n import tr
 from playnexus.services.library import humanize_column_label
+from playnexus.services.hyperspin_theme import (
+    HS_ANIM_TYPES,
+    HS_REST_TYPES,
+    HS_START_DIRECTIONS,
+    decode_swf_image,
+)
 from playnexus.ui.layout_studio.models import LayoutElement, LayoutProject, CANONICAL_W, CANONICAL_H
 from playnexus.ui.shaders import (
     SHADER_PRESETS,
@@ -50,6 +57,37 @@ _EFFECT_TYPE_OPTIONS: list[tuple[str, str, str]] = [
     ("vhs_arcade", "studio.effect_type.vhs_arcade", "VHS / Analog Arcade"),
 ]
 
+_HS_START_I18N: dict[str, tuple[str, str]] = {
+    "none": ("studio.hs.start.none", "In Place (none)"),
+    "left": ("studio.hs.start.left", "From Left (left)"),
+    "right": ("studio.hs.start.right", "From Right (right)"),
+    "top": ("studio.hs.start.top", "From Top (top)"),
+    "bottom": ("studio.hs.start.bottom", "From Bottom (bottom)"),
+}
+
+_HS_TYPE_I18N: dict[str, tuple[str, str]] = {
+    "none": ("studio.hs.type.none", "Instant / Linear (none)"),
+    "ease": ("studio.hs.type.ease", "Smooth Deceleration (ease)"),
+    "fade": ("studio.hs.type.fade", "Smooth Fade-In (fade)"),
+    "grow": ("studio.hs.type.grow", "Zoom Grow (grow)"),
+    "bounce": ("studio.hs.type.bounce", "Classic Bounce (bounce)"),
+    "elastic bounce": ("studio.hs.type.elastic_bounce", "Elastic Spring Overshoot (elastic bounce)"),
+    "zoom out": ("studio.hs.type.zoom_out", "Zoom Out from Front (zoom out)"),
+    "flip": ("studio.hs.type.flip", "3D Horizontal Flip (flip)"),
+    "pixelate": ("studio.hs.type.pixelate", "Pixelate / Fade (pixelate)"),
+    "sweep": ("studio.hs.type.sweep", "Angled Sweep (sweep)"),
+}
+
+_HS_REST_I18N: dict[str, tuple[str, str]] = {
+    "none": ("studio.hs.rest.none", "Static at Rest (none)"),
+    "hover": ("studio.hs.rest.hover", "Slow Vertical Float (hover)"),
+    "hover horizontal": ("studio.hs.rest.hover_horizontal", "Slow Horizontal Float (hover horizontal)"),
+    "pulse": ("studio.hs.rest.pulse", "Gentle Breathing Pulse (pulse)"),
+    "pulse fast": ("studio.hs.rest.pulse_fast", "Fast Arcade Pulse (pulse fast)"),
+    "squeeze": ("studio.hs.rest.squeeze", "Elastic Squeeze (squeeze)"),
+    "shake": ("studio.hs.rest.shake", "Rapid Arcade Shake (shake)"),
+}
+
 
 class LayoutInspectorWidget(QWidget):
     """
@@ -64,6 +102,7 @@ class LayoutInspectorWidget(QWidget):
     layer_visibility_changed = Signal(str, bool)  # elem_id, is_visible
     skew_mode_toggled = Signal(bool)
     project_effects_changed = Signal()
+    preview_animation_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -234,6 +273,36 @@ class LayoutInspectorWidget(QWidget):
         row2.addWidget(self.sp_h)
         g_layout.addLayout(row2)
 
+        row_rot = QHBoxLayout()
+        row_rot.addWidget(QLabel(tr("studio.inspector.rotation", "Rotation (r):")))
+        self.sp_rot = QDoubleSpinBox()
+        self.sp_rot.setRange(-360.0, 360.0)
+        self.sp_rot.setDecimals(1)
+        self.sp_rot.setSuffix("°")
+        self.sp_rot.valueChanged.connect(self._on_geometry_changed)
+        row_rot.addWidget(self.sp_rot)
+
+        self.btn_native_ratio = QPushButton(tr("studio.inspector.restore_ratio", "📐 Native Aspect"))
+        self.btn_native_ratio.setToolTip(
+            tr("studio.inspector.restore_ratio_tip", "Restore original image aspect ratio keeping current center")
+        )
+        self.btn_native_ratio.setStyleSheet("""
+            QPushButton {
+                background: #1e293b; color: #38bdf8; border: 1px solid #334155;
+                border-radius: 4px; padding: 4px 8px; font-weight: bold;
+            }
+            QPushButton:hover { background: #334155; }
+            QPushButton:disabled { background: #0f172a; color: #475569; border: 1px solid #1e293b; }
+        """)
+        self.btn_native_ratio.clicked.connect(self._on_restore_native_ratio)
+        row_rot.addWidget(self.btn_native_ratio)
+        g_layout.addLayout(row_rot)
+
+        self.lbl_hs_center = QLabel("")
+        self.lbl_hs_center.setVisible(False)
+        self.lbl_hs_center.setStyleSheet("color: #38bdf8; font-family: monospace; font-size: 8.5pt; font-weight: bold;")
+        g_layout.addWidget(self.lbl_hs_center)
+
         # Opacidad
         row_op = QHBoxLayout()
         row_op.addWidget(QLabel(tr("studio.inspector.opacity", "Opacity:")))
@@ -249,9 +318,9 @@ class LayoutInspectorWidget(QWidget):
         self.prop_layout.addWidget(geom_box)
 
         # --- B. Deformación de Perspectiva (Corner Pinning 4 Puntos) ---
-        skew_box = QGroupBox(tr("studio.inspector.skew_group", "🔮  4-Point Warp (CRT Perspective)"))
-        skew_box.setStyleSheet("QGroupBox { font-weight: bold; color: #f59e0b; }")
-        sk_layout = QVBoxLayout(skew_box)
+        self.skew_box = QGroupBox(tr("studio.inspector.skew_group", "🔮  4-Point Warp (CRT Perspective)"))
+        self.skew_box.setStyleSheet("QGroupBox { font-weight: bold; color: #f59e0b; }")
+        sk_layout = QVBoxLayout(self.skew_box)
 
         self.chk_skew_active = QCheckBox(tr("studio.inspector.skew_enable", "Enable Quad Corner Warp"))
         self.chk_skew_active.setStyleSheet("color: #fbbf24; font-weight: bold;")
@@ -272,12 +341,12 @@ class LayoutInspectorWidget(QWidget):
         self.lbl_skew_info.setStyleSheet("color: #94a3b8; font-size: 8.5pt;")
         sk_layout.addWidget(self.lbl_skew_info)
 
-        self.prop_layout.addWidget(skew_box)
+        self.prop_layout.addWidget(self.skew_box)
 
-        # --- B2. Animación del Elemento ---
-        anim_box = QGroupBox(tr("studio.inspector.anim_group", "🎬  Cinematic Animation"))
-        anim_box.setStyleSheet("QGroupBox { font-weight: bold; color: #38bdf8; }")
-        an_layout = QVBoxLayout(anim_box)
+        # --- B2. Animación del Elemento (Layouts Python estándar) ---
+        self.anim_box = QGroupBox(tr("studio.inspector.anim_group", "🎬  Cinematic Animation"))
+        self.anim_box.setStyleSheet("QGroupBox { font-weight: bold; color: #38bdf8; }")
+        an_layout = QVBoxLayout(self.anim_box)
 
         an_layout.addWidget(QLabel(tr("studio.inspector.anim_entry_label", "Entry Transition:")))
         self.cb_anim_entry = QComboBox()
@@ -320,7 +389,72 @@ class LayoutInspectorWidget(QWidget):
         lbl_anim_hint.setStyleSheet("color: #94a3b8; font-size: 8pt;")
         an_layout.addWidget(lbl_anim_hint)
 
-        self.prop_layout.addWidget(anim_box)
+        self.prop_layout.addWidget(self.anim_box)
+
+        # --- B3. Animación Nativa HyperSpin (Theme.xml) ---
+        self.hs_anim_box = QGroupBox(tr("studio.hs.anim_group", "🎬  HyperSpin Animation (Theme.xml)"))
+        self.hs_anim_box.setVisible(False)
+        self.hs_anim_box.setStyleSheet("QGroupBox { font-weight: bold; color: #38bdf8; }")
+        hs_an_layout = QVBoxLayout(self.hs_anim_box)
+
+        self.lbl_hs_anim_note = QLabel("")
+        self.lbl_hs_anim_note.setWordWrap(True)
+        self.lbl_hs_anim_note.setVisible(False)
+        self.lbl_hs_anim_note.setStyleSheet("color: #fbbf24; font-size: 8.5pt;")
+        hs_an_layout.addWidget(self.lbl_hs_anim_note)
+
+        hs_an_layout.addWidget(QLabel(tr("studio.hs.start_label", "Entry Direction (start):")))
+        self.cb_hs_start = QComboBox()
+        for key in HS_START_DIRECTIONS:
+            ik, fb = _HS_START_I18N.get(key, (f"studio.hs.start.{key}", key))
+            self.cb_hs_start.addItem(tr(ik, fb), key)
+        self.cb_hs_start.currentIndexChanged.connect(self._on_hs_anim_changed)
+        hs_an_layout.addWidget(self.cb_hs_start)
+
+        hs_an_layout.addWidget(QLabel(tr("studio.hs.type_label", "Transition Effect (type):")))
+        self.cb_hs_type = QComboBox()
+        for key in HS_ANIM_TYPES:
+            ik, fb = _HS_TYPE_I18N.get(key, (f"studio.hs.type.{key}", key))
+            self.cb_hs_type.addItem(tr(ik, fb), key)
+        self.cb_hs_type.currentIndexChanged.connect(self._on_hs_anim_changed)
+        hs_an_layout.addWidget(self.cb_hs_type)
+
+        hs_an_layout.addWidget(QLabel(tr("studio.hs.rest_label", "Continuous Motion at Rest (rest):")))
+        self.cb_hs_rest = QComboBox()
+        for key in HS_REST_TYPES:
+            ik, fb = _HS_REST_I18N.get(key, (f"studio.hs.rest.{key}", key))
+            self.cb_hs_rest.addItem(tr(ik, fb), key)
+        self.cb_hs_rest.currentIndexChanged.connect(self._on_hs_anim_changed)
+        hs_an_layout.addWidget(self.cb_hs_rest)
+
+        row_hs_timing = QHBoxLayout()
+        row_hs_timing.addWidget(QLabel(tr("studio.hs.delay_label", "Delay:")))
+        self.sp_hs_delay = QDoubleSpinBox()
+        self.sp_hs_delay.setRange(0.0, 30.0)
+        self.sp_hs_delay.setDecimals(2)
+        self.sp_hs_delay.setSingleStep(0.1)
+        self.sp_hs_delay.setSuffix(" s")
+        self.sp_hs_delay.valueChanged.connect(self._on_hs_anim_changed)
+        row_hs_timing.addWidget(self.sp_hs_delay)
+
+        row_hs_timing.addWidget(QLabel(tr("studio.hs.time_label", "Time:")))
+        self.sp_hs_time = QDoubleSpinBox()
+        self.sp_hs_time.setRange(0.05, 30.0)
+        self.sp_hs_time.setDecimals(2)
+        self.sp_hs_time.setSingleStep(0.1)
+        self.sp_hs_time.setSuffix(" s")
+        self.sp_hs_time.valueChanged.connect(self._on_hs_anim_changed)
+        row_hs_timing.addWidget(self.sp_hs_time)
+        hs_an_layout.addLayout(row_hs_timing)
+
+        self.btn_hs_preview_now = QPushButton(tr("studio.hs.preview_scene_btn", "▶ Play Full Scene Animation"))
+        self.btn_hs_preview_now.setStyleSheet(
+            "background: #0284c7; color: #ffffff; font-weight: bold; padding: 6px 10px; border-radius: 4px;"
+        )
+        self.btn_hs_preview_now.clicked.connect(lambda: self.preview_animation_requested.emit())
+        hs_an_layout.addWidget(self.btn_hs_preview_now)
+
+        self.prop_layout.addWidget(self.hs_anim_box)
 
         # --- C. Parámetros Específicos por Tipo ---
         self.spec_box = QGroupBox(tr("studio.inspector.spec_group", "⚙  Specific Settings"))
@@ -369,6 +503,12 @@ class LayoutInspectorWidget(QWidget):
     def set_project(self, project: LayoutProject | None):
         """Asigna el proyecto y regenera la lista de capas."""
         self.project = project
+        is_hs = bool(project and getattr(project, "is_hyperspin_theme", False))
+        self.skew_box.setVisible(not is_hs)
+        self.fx_box.setVisible(not is_hs)
+        self.anim_box.setVisible(not is_hs)
+        self.hs_anim_box.setVisible(is_hs)
+        self.lbl_hs_center.setVisible(is_hs)
         self._sync_project_effects_ui()
         self.refresh_layers()
 
@@ -470,8 +610,18 @@ class LayoutInspectorWidget(QWidget):
             self.sp_y.setValue(elem.y)
             self.sp_w.setValue(elem.w)
             self.sp_h.setValue(elem.h)
+            self.sp_rot.setValue(getattr(elem, "rotation", 0.0) or 0.0)
+            self._update_hs_center_label(elem)
         finally:
             self._updating_ui = False
+
+    def _update_hs_center_label(self, elem: LayoutElement):
+        if self.project and getattr(self.project, "is_hyperspin_theme", False):
+            cx = round(elem.x + elem.w / 2.0, 1)
+            cy = round(elem.y + elem.h / 2.0, 1)
+            self.lbl_hs_center.setText(
+                tr("studio.hs.xml_center_coords", "Theme.xml Center: x={cx}, y={cy}", cx=cx, cy=cy)
+            )
 
     def _load_element_data(self):
         """Carga las propiedades del elemento seleccionado en los controles."""
@@ -487,13 +637,62 @@ class LayoutInspectorWidget(QWidget):
         self.sp_y.setValue(elem.y)
         self.sp_w.setValue(elem.w)
         self.sp_h.setValue(elem.h)
+        self.sp_rot.setValue(getattr(elem, "rotation", 0.0) or 0.0)
+        self._update_hs_center_label(elem)
+        is_hs = bool(self.project and getattr(self.project, "is_hyperspin_theme", False))
+        is_locked_bg = (is_hs and elem.hs_tag == "background")
+        for wdg in (self.sp_x, self.sp_y, self.sp_w, self.sp_h, self.sp_rot, self.btn_native_ratio):
+            wdg.setEnabled(not is_locked_bg)
+        if is_hs and elem.hs_tag == "video_overlay":
+            self.sp_rot.setEnabled(False)
 
         op_int = int(elem.opacity * 100)
         self.slider_opacity.setValue(op_int)
         self.lbl_opacity.setText(f"{op_int}%")
+        self.slider_opacity.setEnabled(not is_hs)
 
         has_skew = (elem.corner_pins is not None and len(elem.corner_pins) == 4)
         self.chk_skew_active.setChecked(has_skew)
+
+        if is_hs:
+            anim_elem = elem
+            is_ov = (elem.hs_tag == "video_overlay")
+            if is_ov and self.project:
+                vid_el = self.project.get_element("hs_video")
+                if vid_el is not None:
+                    anim_elem = vid_el
+            can_edit_hs_anim = elem.hs_tag not in ("background", "video_overlay", "")
+            for ctrl in (self.cb_hs_start, self.cb_hs_type, self.cb_hs_rest, self.sp_hs_delay, self.sp_hs_time):
+                ctrl.setEnabled(can_edit_hs_anim)
+
+            if is_ov:
+                self.lbl_hs_anim_note.setText(
+                    tr(
+                        "studio.hs.overlay_anim_note",
+                        "ℹ Video.png moves and animates together with the <video> layer.",
+                    )
+                )
+                self.lbl_hs_anim_note.setVisible(True)
+            elif elem.hs_tag == "background":
+                self.lbl_hs_anim_note.setText(
+                    tr("studio.hs.bg_anim_note", "ℹ Background fills the 1920x1080 canvas statically.")
+                )
+                self.lbl_hs_anim_note.setVisible(True)
+            else:
+                self.lbl_hs_anim_note.setVisible(False)
+
+            for cb, val in (
+                (self.cb_hs_start, (anim_elem.hs_start or "none").lower()),
+                (self.cb_hs_type, (anim_elem.hs_type or "none").lower()),
+                (self.cb_hs_rest, (anim_elem.hs_rest or "none").lower()),
+            ):
+                idx_c = cb.findData(val)
+                if idx_c < 0 and val:
+                    cb.addItem(val, val)
+                    idx_c = cb.count() - 1
+                cb.setCurrentIndex(max(0, idx_c))
+            self.sp_hs_delay.setValue(float(anim_elem.anim_delay or 0.0))
+            self.sp_hs_time.setValue(max(0.05, float(anim_elem.anim_duration or 0.8)))
 
         # Sincronizar tipos de animación (Entrada y Bucle continuo)
         elem.has_animation()
@@ -524,7 +723,36 @@ class LayoutInspectorWidget(QWidget):
                 child.widget().deleteLater()
 
         # Construir controles específicos según tipo
-        if elem.type == "video":
+        if is_hs:
+            if elem.hs_tag == "video":
+                chk_below = QCheckBox(
+                    tr("studio.hs.video_below", "Draw Video behind Artworks (below=\"true\")")
+                )
+                chk_below.setChecked(bool(elem.hs_below))
+                chk_below.toggled.connect(self._on_hs_video_below_toggled)
+                self.spec_layout.addWidget(chk_below)
+            elif elem.hs_tag == "video_overlay":
+                chk_ov_below = QCheckBox(
+                    tr("studio.hs.overlay_below", "Draw Video.png behind Video (overlaybelow=\"true\")")
+                )
+                chk_ov_below.setChecked(bool(elem.hs_overlay_below))
+                chk_ov_below.toggled.connect(self._on_hs_overlay_below_toggled)
+                self.spec_layout.addWidget(chk_ov_below)
+            if elem.resource_path:
+                lbl_file = QLabel(
+                    tr("studio.hs.source_file", "Asset: {filename}", filename=Path(elem.resource_path).name)
+                )
+                lbl_file.setStyleSheet("color: #94a3b8; font-size: 8.5pt;")
+                self.spec_layout.addWidget(lbl_file)
+                if elem.hs_tag.startswith("artwork"):
+                    btn_pick = QPushButton(tr("studio.hs.change_image_btn", "📂 Choose Image…"))
+                    btn_pick.clicked.connect(lambda: self._on_pick_hs_artwork_image(elem))
+                    self.spec_layout.addWidget(btn_pick)
+            elif elem.hs_tag.startswith("artwork"):
+                btn_pick = QPushButton(tr("studio.hs.choose_image_btn", "📂 Assign Artwork Image…"))
+                btn_pick.clicked.connect(lambda: self._on_pick_hs_artwork_image(elem))
+                self.spec_layout.addWidget(btn_pick)
+        elif elem.type == "video":
             lbl = QLabel(
                 tr(
                     "studio.inspector.linked_video",
@@ -605,11 +833,132 @@ class LayoutInspectorWidget(QWidget):
             return
         elem = self.project.get_element(self.current_elem_id)
         if elem:
+            old_w, old_h = elem.w, elem.h
             elem.x = self.sp_x.value()
             elem.y = self.sp_y.value()
             elem.w = self.sp_w.value()
             elem.h = self.sp_h.value()
+            elem.rotation = self.sp_rot.value()
+            if getattr(elem, "hs_tag", "") and (abs(elem.w - old_w) > 0.1 or abs(elem.h - old_h) > 0.1):
+                elem.hs_explicit_size = True
+            self._update_hs_center_label(elem)
             self.element_modified.emit(elem.id)
+
+    def _on_restore_native_ratio(self):
+        if not self.project or not self.current_elem_id:
+            return
+        elem = self.project.get_element(self.current_elem_id)
+        if not elem:
+            return
+        nw, nh = float(elem.native_w or 0.0), float(elem.native_h or 0.0)
+        if (nw <= 0 or nh <= 0) and elem.resource_path and Path(elem.resource_path).is_file():
+            p = Path(elem.resource_path)
+            if p.suffix.lower() == ".swf":
+                qimg = decode_swf_image(p.read_bytes())
+                if qimg is not None and not qimg.isNull():
+                    nw, nh = float(qimg.width()), float(qimg.height())
+            else:
+                pm = QPixmap(str(p))
+                if not pm.isNull():
+                    nw, nh = float(pm.width()), float(pm.height())
+            elem.native_w, elem.native_h = nw, nh
+        if nw > 0 and nh > 0:
+            cx = elem.x + elem.w / 2.0
+            cy = elem.y + elem.h / 2.0
+            new_h = round(elem.w * (nh / nw), 1)
+            elem.h = max(10.0, new_h)
+            elem.y = round(cy - elem.h / 2.0, 1)
+            if getattr(elem, "hs_tag", ""):
+                elem.hs_explicit_size = True
+            self._load_element_data()
+            self.element_modified.emit(elem.id)
+
+    def _on_hs_anim_changed(self, _val=None):
+        if self._updating_ui or not self.project or not self.current_elem_id:
+            return
+        elem = self.project.get_element(self.current_elem_id)
+        if not elem or not elem.hs_tag or elem.hs_tag in ("background", "video_overlay"):
+            return
+        elem.hs_start = str(self.cb_hs_start.currentData() or "none")
+        elem.hs_type = str(self.cb_hs_type.currentData() or "none")
+        elem.hs_rest = str(self.cb_hs_rest.currentData() or "none")
+        elem.anim_delay = float(self.sp_hs_delay.value())
+        elem.anim_duration = float(self.sp_hs_time.value())
+        self.element_modified.emit(elem.id)
+
+    def _on_hs_video_below_toggled(self, checked: bool):
+        if self._updating_ui or not self.project:
+            return
+        vid = self.project.get_element("hs_video")
+        if not vid:
+            return
+        vid.hs_below = bool(checked)
+        base_z = 15 if checked else 90
+        vid.z_index = base_z
+        ov = self.project.get_element("hs_video_overlay")
+        if ov:
+            ov.z_index = (base_z - 1) if ov.hs_overlay_below else (base_z + 1)
+        self.refresh_layers()
+        self.layer_order_changed.emit()
+
+    def _on_hs_overlay_below_toggled(self, checked: bool):
+        if self._updating_ui or not self.project:
+            return
+        ov = self.project.get_element("hs_video_overlay")
+        vid = self.project.get_element("hs_video")
+        if not ov:
+            return
+        ov.hs_overlay_below = bool(checked)
+        if vid:
+            vid.hs_overlay_below = bool(checked)
+            ov.z_index = (vid.z_index - 1) if checked else (vid.z_index + 1)
+        self.refresh_layers()
+        self.layer_order_changed.emit()
+
+    def _on_pick_hs_artwork_image(self, elem: LayoutElement):
+        if not self.project:
+            return
+        start_dir = self.project.hs_theme_folder or self.project.folder_path or ""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("studio.hs.pick_artwork_title", "Select HyperSpin Artwork Image"),
+            start_dir,
+            "Images / SWF (*.png *.jpg *.jpeg *.webp *.swf)",
+        )
+        if not path:
+            return
+        src = Path(path)
+        if self.project.hs_theme_folder and Path(self.project.hs_theme_folder).is_dir():
+            dest_dir = Path(self.project.hs_theme_folder)
+            if src.parent.resolve() != dest_dir.resolve():
+                import shutil
+                tag_cap = f"Artwork{elem.hs_tag[7:]}" if elem.hs_tag.startswith("artwork") else src.stem
+                dest = dest_dir / f"{tag_cap}{src.suffix.lower()}"
+                try:
+                    shutil.copy2(src, dest)
+                    src = dest
+                except Exception:
+                    pass
+        elem.resource_path = str(src)
+        nw, nh = 0.0, 0.0
+        if src.suffix.lower() == ".swf":
+            qimg = decode_swf_image(src.read_bytes())
+            if qimg is not None and not qimg.isNull():
+                nw, nh = float(qimg.width()), float(qimg.height())
+        else:
+            pm = QPixmap(str(src))
+            if not pm.isNull():
+                nw, nh = float(pm.width()), float(pm.height())
+        if nw > 0 and nh > 0:
+            elem.native_w, elem.native_h = nw, nh
+            if not elem.hs_explicit_size:
+                cx = elem.x + elem.w / 2.0
+                cy = elem.y + elem.h / 2.0
+                elem.w, elem.h = nw, nh
+                elem.x = round(cx - nw / 2.0, 1)
+                elem.y = round(cy - nh / 2.0, 1)
+        self._load_element_data()
+        self.element_modified.emit(elem.id)
 
     def _on_opacity_changed(self, val: int):
         if self._updating_ui or not self.project or not self.current_elem_id:
@@ -664,6 +1013,25 @@ class LayoutInspectorWidget(QWidget):
         if not self.project:
             return
         menu = QMenu(self)
+        if getattr(self.project, "is_hyperspin_theme", False):
+            used_nums = {
+                int(e.hs_tag[7:])
+                for e in self.project.elements
+                if e.hs_tag.startswith("artwork") and e.hs_tag[7:].isdigit()
+            }
+            next_num = 1
+            while next_num in used_nums:
+                next_num += 1
+            menu.addAction(
+                tr("studio.hs.add_artwork", "🖼  Add Layer <artwork{num}>", num=next_num)
+            ).triggered.connect(lambda _c=False, n=next_num: self._add_hs_artwork_layer(n))
+            if self.project.get_element("hs_video") is None:
+                menu.addAction(
+                    tr("studio.hs.add_video", "🎬  Add Video Screen (<video>)")
+                ).triggered.connect(self._add_hs_video_layer)
+            menu.exec(self.btn_add_elem.mapToGlobal(self.btn_add_elem.rect().bottomLeft()))
+            return
+
         menu.addAction(
             tr("studio.inspector.add_menu.video", "▶  Video Snap (CRT / Monitor)")
         ).triggered.connect(lambda: self._add_element_type("video"))
@@ -733,8 +1101,89 @@ class LayoutInspectorWidget(QWidget):
         self.select_element(new_elem.id)
         self.element_added.emit(new_elem.id)
 
+    def _add_hs_artwork_layer(self, num: int):
+        if not self.project:
+            return
+        tag = f"artwork{num}"
+        img_path = ""
+        nw, nh = 400.0, 400.0
+        if self.project.hs_theme_folder and Path(self.project.hs_theme_folder).is_dir():
+            folder = Path(self.project.hs_theme_folder)
+            for ext in (".png", ".jpg", ".jpeg", ".webp", ".swf"):
+                for cand in (folder / f"Artwork{num}{ext}", folder / f"artwork{num}{ext}"):
+                    if cand.is_file():
+                        img_path = str(cand)
+                        break
+                if img_path:
+                    break
+        if img_path:
+            p = Path(img_path)
+            if p.suffix.lower() == ".swf":
+                qimg = decode_swf_image(p.read_bytes())
+                if qimg is not None and not qimg.isNull():
+                    nw, nh = float(qimg.width()), float(qimg.height())
+            else:
+                pm = QPixmap(img_path)
+                if not pm.isNull():
+                    nw, nh = float(pm.width()), float(pm.height())
+
+        new_elem = LayoutElement(
+            id=f"hs_{tag}",
+            name=f"Artwork {num}",
+            type="image",
+            x=round(960.0 - nw / 2.0, 1),
+            y=round(540.0 - nh / 2.0, 1),
+            w=nw,
+            h=nh,
+            z_index=20 + num * 10,
+            resource_path=img_path,
+            anim_delay=0.0,
+            anim_duration=0.8,
+            hs_tag=tag,
+            hs_start="none",
+            hs_type="ease",
+            hs_rest="none",
+            hs_explicit_size=not bool(img_path),
+            native_w=nw,
+            native_h=nh,
+        )
+        self.project.elements.append(new_elem)
+        self.refresh_layers()
+        self.select_element(new_elem.id)
+        self.element_added.emit(new_elem.id)
+
+    def _add_hs_video_layer(self):
+        if not self.project or self.project.get_element("hs_video") is not None:
+            return
+        vw, vh = 780.0, 585.0
+        new_elem = LayoutElement(
+            id="hs_video",
+            name="Video (<video>)",
+            type="video",
+            x=round(960.0 - vw / 2.0, 1),
+            y=round(540.0 - vh / 2.0, 1),
+            w=vw,
+            h=vh,
+            z_index=90,
+            media_key="video",
+            anim_delay=0.0,
+            anim_duration=0.8,
+            hs_tag="video",
+            hs_start="none",
+            hs_type="fade",
+            hs_rest="none",
+            hs_explicit_size=True,
+        )
+        self.project.elements.append(new_elem)
+        self.refresh_layers()
+        self.select_element(new_elem.id)
+        self.element_added.emit(new_elem.id)
+
     def _on_delete_element(self):
         if not self.project or not self.current_elem_id:
+            return
+        elem = self.project.get_element(self.current_elem_id)
+        if elem and getattr(self.project, "is_hyperspin_theme", False) and elem.hs_tag in ("background", "video_overlay"):
             return
         eid = self.current_elem_id
         if self.project.remove_element(eid):

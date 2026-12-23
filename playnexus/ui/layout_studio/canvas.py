@@ -23,7 +23,12 @@ from playnexus.ui.layout_studio.runtime_hook import (
     render_element_with_transform,
     compute_element_animation,
 )
-from playnexus.services.media import resolve_game_media
+from playnexus.services.media import resolve_game_media, find_media_file, VIDEO_EXTS
+from playnexus.services.hyperspin_theme import (
+    HyperSpinLayerSpec,
+    compute_hyperspin_layer_transform,
+    decode_swf_image,
+)
 from playnexus.ui.shaders import (
     apply_shader_to_image,
     normalize_shader_preset,
@@ -72,6 +77,7 @@ class LayoutCanvasWidget(QWidget):
         self._active_pin_index: int = -1
         self._drag_start_pos = QPointF(0, 0)
         self._elem_start_rect = (0.0, 0.0, 0.0, 0.0)
+        self._overlay_start_pos: tuple[float, float] | None = None
         self._elem_start_pins: list[tuple[float, float]] | None = None
         self._is_dragging_active = False
 
@@ -279,9 +285,43 @@ class LayoutCanvasWidget(QWidget):
             titles_cand = media.get("titles")
             vid_cand = media.get("video")
             static_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-            video_exts = (".mp4", ".mkv", ".avi", ".webm")
+            video_exts = (".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv")
 
-            if snap_cand and os.path.isfile(snap_cand) and snap_cand.lower().endswith(static_exts):
+            # Soporte adicional para ítems de menú / HyperSpin con carpeta Videos dedicada o video propio del theme
+            if not (vid_cand and os.path.isfile(vid_cand)):
+                list_info = getattr(self.layout_instance, "list_info", None) or {}
+                v_folders = []
+                for vf in (
+                    list_info.get("video_path") if game.get("is_menu_target") else game.get("video_path"),
+                    game.get("video_path") if game.get("is_menu_target") else list_info.get("video_path"),
+                ):
+                    vfs = str(vf or "").strip()
+                    if vfs and vfs not in v_folders:
+                        v_folders.append(vfs)
+                stems = []
+                for s in (game.get("rom_name"), game.get("title"), game.get("name"), game.get("platform")):
+                    st = str(s or "").strip()
+                    if st and st not in stems:
+                        stems.append(st)
+                for vf in v_folders:
+                    for stem in stems:
+                        hit = find_media_file(vf, stem, VIDEO_EXTS)
+                        if hit and os.path.isfile(hit):
+                            vid_cand = hit
+                            break
+                    if vid_cand and os.path.isfile(vid_cand):
+                        break
+                if not (vid_cand and os.path.isfile(vid_cand)) and self.project and getattr(self.project, "hs_theme_video_path", ""):
+                    tvp = self.project.hs_theme_video_path
+                    if os.path.isfile(tvp):
+                        vid_cand = tvp
+
+            if self.project and getattr(self.project, "is_hyperspin_theme", False):
+                if vid_cand and os.path.isfile(vid_cand) and vid_cand.lower().endswith(video_exts):
+                    self._request_video_frame(vid_cand)
+                else:
+                    self._request_video_frame(None)
+            elif snap_cand and os.path.isfile(snap_cand) and snap_cand.lower().endswith(static_exts):
                 pix = QPixmap(snap_cand)
                 if not pix.isNull():
                     self._video_frame_pix = pix
@@ -318,11 +358,40 @@ class LayoutCanvasWidget(QWidget):
                 self.element_modified.emit(elem.id)
         self.update()
 
+    def calculate_hs_element_transform(
+        self, elem: LayoutElement, t: float
+    ) -> tuple[float, float, float, float, float, float]:
+        """
+        Calcula (dx, dy, scale_x, scale_y, opacity, rot_delta) para una capa HyperSpin
+        en modo de previsualización de escena completa a 60 FPS.
+        """
+        if not self._is_previewing_anim or not elem.hs_tag or elem.hs_tag == "background":
+            return 0.0, 0.0, 1.0, 1.0, 1.0, 0.0
+
+        src_elem = elem
+        if elem.hs_tag == "video_overlay" and self.project:
+            vid_elem = self.project.get_element("hs_video")
+            if vid_elem is not None:
+                src_elem = vid_elem
+
+        spec = HyperSpinLayerSpec(
+            tag=src_elem.hs_tag,
+            anim_type=src_elem.hs_type or "none",
+            start=src_elem.hs_start or "none",
+            rest=src_elem.hs_rest or "none",
+            delay=float(src_elem.anim_delay or 0.0),
+            time=max(0.05, float(src_elem.anim_duration or 0.8)),
+        )
+        return compute_hyperspin_layer_transform(spec, t)
+
     def calculate_element_transform(self, elem: LayoutElement, t: float) -> tuple[float, float, float, float]:
         """
         Calcula el desplazamiento cinemático (dx, dy), el factor de opacidad y la rotación angular
         según el instante de tiempo t (en segundos) para el elemento seleccionado.
         """
+        if elem.hs_tag:
+            dx, dy, _sx, _sy, op, rot = self.calculate_hs_element_transform(elem, t)
+            return dx, dy, op, rot
         if not self._is_previewing_anim or not elem.has_animation():
             return 0.0, 0.0, 1.0, 0.0
         return compute_element_animation(elem, t)
@@ -411,6 +480,29 @@ class LayoutCanvasWidget(QWidget):
             if elem.visible:
                 self._draw_element(painter, elem)
 
+        # Guía opcional de Ruleta, Puntero y Barra inferior de PlayNexus sobre Themes HyperSpin
+        if (
+            getattr(self.project, "is_hyperspin_theme", False)
+            and getattr(self.project, "hs_show_wheel_guide", True)
+            and self.layout_instance is not None
+        ):
+            guide_alpha = 1.0
+            if self._is_previewing_anim and self._anim_time > 3.0:
+                guide_alpha = max(0.0, 1.0 - (self._anim_time - 3.0) / 0.45)
+            sr_canon = QRect(0, 0, CANONICAL_W, CANONICAL_H)
+            if guide_alpha > 0.01:
+                painter.save()
+                painter.setOpacity(guide_alpha)
+                if hasattr(self.layout_instance, "_draw_wheel_shadow_layer"):
+                    self.layout_instance._draw_wheel_shadow_layer(painter, sr_canon)
+                if hasattr(self.layout_instance, "_draw_wheel_conveyor"):
+                    self.layout_instance._draw_wheel_conveyor(painter, sr_canon)
+                if hasattr(self.layout_instance, "_draw_pointer"):
+                    self.layout_instance._draw_pointer(painter, sr_canon)
+                painter.restore()
+            if hasattr(self.layout_instance, "_draw_bottom_bar"):
+                self.layout_instance._draw_bottom_bar(painter, sr_canon)
+
         elapsed_fx = time.monotonic() - self._fx_start_ts
         if pt_preset != "none":
             self._fx_particles.paint(painter, QRectF(0, 0, CANONICAL_W, CANONICAL_H), scale=1.0)
@@ -472,11 +564,23 @@ class LayoutCanvasWidget(QWidget):
             for c in candidates:
                 if c and c.is_file():
                     c_str = str(c.resolve())
-                    trim = should_trim_alpha(elem.id, c_str)
-                    cache_key = f"file_{c_str}_trim_{trim}"
+                    try:
+                        mtime_ns = c.stat().st_mtime_ns
+                    except OSError:
+                        mtime_ns = 0
+                    is_hs = bool(getattr(elem, "hs_tag", ""))
+                    trim = False if is_hs else should_trim_alpha(elem.id, c_str)
+                    cache_key = f"file_{c_str}_trim_{trim}_{mtime_ns}"
                     if cache_key in self._pixmap_cache:
                         return self._pixmap_cache[cache_key]
-                    pix, _ = get_trimmed_image_info(c_str, trim_alpha=trim)
+                    if c_str.lower().endswith(".swf"):
+                        try:
+                            qimg = decode_swf_image(c.read_bytes())
+                            pix = QPixmap.fromImage(qimg) if (qimg is not None and not qimg.isNull()) else QPixmap()
+                        except Exception:
+                            pix = QPixmap()
+                    else:
+                        pix, _ = get_trimmed_image_info(c_str, trim_alpha=trim)
                     if not pix.isNull():
                         self._pixmap_cache[cache_key] = pix
                         return pix
@@ -505,8 +609,14 @@ class LayoutCanvasWidget(QWidget):
         Renderiza un elemento ejecutando directamente el método de dibujo real de ThemeLayout
         (theme_layout.py) con su transformación geométrica en tiempo real.
         """
-        dx, dy, op_factor, rot = 0.0, 0.0, 1.0, 0.0
-        if self.selected_elem_id == elem.id and self._is_previewing_anim:
+        dx, dy, sx_anim, sy_anim, op_factor, rot = 0.0, 0.0, 1.0, 1.0, 1.0, 0.0
+        is_hs_proj = bool(self.project and getattr(self.project, "is_hyperspin_theme", False))
+        if is_hs_proj and elem.hs_tag:
+            if self._is_previewing_anim:
+                dx, dy, sx_anim, sy_anim, op_factor, rot = self.calculate_hs_element_transform(elem, self._anim_time)
+                if op_factor <= 0.01:
+                    return
+        elif self.selected_elem_id == elem.id and self._is_previewing_anim:
             dx, dy, op_factor, rot = self.calculate_element_transform(elem, self._anim_time)
 
         # 1. Si tenemos la instancia real de ThemeLayout y es una capa del theme_layout.py,
@@ -551,13 +661,23 @@ class LayoutCanvasWidget(QWidget):
         painter.setOpacity(max(0.0, min(1.0, elem.opacity * op_factor)))
 
         x, y, w, h = elem.x + dx, elem.y + dy, elem.w, elem.h
-        tot_rot = (getattr(elem, "rotation", 0.0) or 0.0) + rot
-        if tot_rot != 0.0:
-            cx = x + w / 2.0
-            cy = y + h / 2.0
-            painter.translate(cx, cy)
-            painter.rotate(tot_rot)
-            painter.translate(-cx, -cy)
+        pivot_cx = x + w / 2.0
+        pivot_cy = y + h / 2.0
+        base_rot = getattr(elem, "rotation", 0.0) or 0.0
+        if elem.hs_tag == "video_overlay" and self.project:
+            vid_elem = self.project.get_element("hs_video")
+            if vid_elem is not None:
+                pivot_cx = vid_elem.x + dx + vid_elem.w / 2.0
+                pivot_cy = vid_elem.y + dy + vid_elem.h / 2.0
+                base_rot = getattr(vid_elem, "rotation", 0.0) or 0.0
+        tot_rot = base_rot + rot
+        if tot_rot != 0.0 or sx_anim != 1.0 or sy_anim != 1.0:
+            painter.translate(pivot_cx, pivot_cy)
+            if tot_rot != 0.0:
+                painter.rotate(tot_rot)
+            if sx_anim != 1.0 or sy_anim != 1.0:
+                painter.scale(sx_anim, sy_anim)
+            painter.translate(-pivot_cx, -pivot_cy)
 
         pins = elem.corner_pins
 
@@ -593,22 +713,24 @@ class LayoutCanvasWidget(QWidget):
                 else:
                     painter.drawPixmap(irect, pix)
 
-                    # Filtro CRT sutil con scanlines nativo del placeholder
-                    painter.fillRect(rect, QColor(0, 0, 0, 35))
-                    painter.setPen(QPen(QColor(0, 0, 0, 55), 1))
-                    for ly in range(int(y), int(y + h), 4):
-                        painter.drawLine(int(x), ly, int(x + w), ly)
+                    if not is_hs_proj:
+                        # Filtro CRT sutil con scanlines nativo del placeholder
+                        painter.fillRect(rect, QColor(0, 0, 0, 35))
+                        painter.setPen(QPen(QColor(0, 0, 0, 55), 1))
+                        for ly in range(int(y), int(y + h), 4):
+                            painter.drawLine(int(x), ly, int(x + w), ly)
 
-                # Insignia sutil de vista pausada
-                painter.setPen(QPen(QColor("#38bdf8"), 1.2))
-                painter.drawRect(rect)
-                badge_rect = QRectF(x + 10, y + 10, 135, 24)
-                painter.fillRect(badge_rect, QColor(15, 23, 42, 215))
-                painter.setPen(QPen(QColor("#38bdf8"), 1))
-                painter.drawRect(badge_rect)
-                painter.setPen(QColor("#38bdf8"))
-                painter.setFont(QFont("Segoe UI", 9, QFont.Bold))
-                painter.drawText(badge_rect, Qt.AlignCenter, tr("studio.canvas.video_snap_badge", "⏸ VIDEO SNAP"))
+                # Insignia sutil de vista pausada (oculta durante reproducción de animación)
+                if not self._is_previewing_anim:
+                    painter.setPen(QPen(QColor("#38bdf8"), 1.2))
+                    painter.drawRect(rect)
+                    badge_rect = QRectF(x + 10, y + 10, 135, 24)
+                    painter.fillRect(badge_rect, QColor(15, 23, 42, 215))
+                    painter.setPen(QPen(QColor("#38bdf8"), 1))
+                    painter.drawRect(badge_rect)
+                    painter.setPen(QColor("#38bdf8"))
+                    painter.setFont(QFont("Segoe UI", 9, QFont.Bold))
+                    painter.drawText(badge_rect, Qt.AlignCenter, tr("studio.canvas.video_snap_badge", "⏸ VIDEO SNAP"))
             else:
                 # Marco simulador de video CRT con scanlines y título del juego actual
                 painter.fillRect(rect, QColor("#050914"))
@@ -766,7 +888,13 @@ class LayoutCanvasWidget(QWidget):
 
         dx, dy, _, _ = (
             self.calculate_element_transform(elem, self._anim_time)
-            if (self.selected_elem_id == elem.id and self._is_previewing_anim)
+            if (
+                self._is_previewing_anim
+                and (
+                    self.selected_elem_id == elem.id
+                    or (self.project and getattr(self.project, "is_hyperspin_theme", False) and elem.hs_tag)
+                )
+            )
             else (0.0, 0.0, 1.0, 0.0)
         )
 
@@ -909,6 +1037,11 @@ class LayoutCanvasWidget(QWidget):
             self._interaction_mode = MODE_MOVE
             self._drag_start_pos = c_pos
             self._elem_start_rect = (clicked_elem.x, clicked_elem.y, clicked_elem.w, clicked_elem.h)
+            self._overlay_start_pos = None
+            if getattr(clicked_elem, "hs_tag", "") == "video" and self.project:
+                ov_elem = self.project.get_element("hs_video_overlay")
+                if ov_elem is not None:
+                    self._overlay_start_pos = (ov_elem.x, ov_elem.y)
             if clicked_elem.corner_pins:
                 self._elem_start_pins = list(clicked_elem.corner_pins)
             else:
@@ -933,6 +1066,11 @@ class LayoutCanvasWidget(QWidget):
                 sx, sy, sw, sh = self._elem_start_rect
                 elem.x = round(sx + dx, 1)
                 elem.y = round(sy + dy, 1)
+                if getattr(elem, "hs_tag", "") == "video" and self._overlay_start_pos and self.project:
+                    ov_elem = self.project.get_element("hs_video_overlay")
+                    if ov_elem is not None:
+                        ov_elem.x = round(self._overlay_start_pos[0] + dx, 1)
+                        ov_elem.y = round(self._overlay_start_pos[1] + dy, 1)
                 if self._elem_start_pins:
                     elem.corner_pins = [(round(px + dx, 1), round(py + dy, 1)) for px, py in self._elem_start_pins]
                 self._is_dragging_active = True
@@ -968,6 +1106,8 @@ class LayoutCanvasWidget(QWidget):
                 elem.y = round(ny, 1)
                 elem.w = round(nw, 1)
                 elem.h = round(nh, 1)
+                if getattr(elem, "hs_tag", ""):
+                    elem.hs_explicit_size = True
 
                 # Si tenía corner_pins activos, reescalar proporcionalmente los 4 pines
                 if self._elem_start_pins and len(self._elem_start_pins) == 4 and sw > 0 and sh > 0:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import ast
+import xml.etree.ElementTree as ET
 from PySide6.QtCore import Qt, QRect, QSize, Signal
 from PySide6.QtGui import (
     QColor, QFont, QPainter, QTextFormat, QSyntaxHighlighter,
@@ -69,6 +70,44 @@ class PythonHighlighter(QSyntaxHighlighter):
         comment_format.setForeground(QColor("#64748b"))  # Gris pizarra
         comment_format.setFontItalic(True)
         self.rules.append((re.compile(r"#[^\n]*"), comment_format))
+
+    def highlightBlock(self, text: str):
+        for pattern, fmt in self.rules:
+            for match in pattern.finditer(text):
+                start, end = match.span()
+                self.setFormat(start, end - start, fmt)
+
+
+class XmlHighlighter(QSyntaxHighlighter):
+    """Resaltador de sintaxis XML para edición en vivo de Theme.xml de HyperSpin."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rules = []
+
+        tag_format = QTextCharFormat()
+        tag_format.setForeground(QColor("#38bdf8"))
+        tag_format.setFontWeight(QFont.Bold)
+        self.rules.append((re.compile(r"</?[a-zA-Z_][a-zA-Z0-9_:-]*"), tag_format))
+        self.rules.append((re.compile(r"/?>"), tag_format))
+
+        decl_format = QTextCharFormat()
+        decl_format.setForeground(QColor("#c084fc"))
+        self.rules.append((re.compile(r"<\?xml[^?]*\?>"), decl_format))
+
+        attr_format = QTextCharFormat()
+        attr_format.setForeground(QColor("#f472b6"))
+        attr_format.setFontWeight(QFont.Bold)
+        self.rules.append((re.compile(r"\b[a-zA-Z_][a-zA-Z0-9_:-]*(?=\s*=)"), attr_format))
+
+        val_format = QTextCharFormat()
+        val_format.setForeground(QColor("#a3e635"))
+        self.rules.append((re.compile(r'"[^"]*"'), val_format))
+        self.rules.append((re.compile(r"'[^']*'"), val_format))
+
+        comment_format = QTextCharFormat()
+        comment_format.setForeground(QColor("#64748b"))
+        comment_format.setFontItalic(True)
+        self.rules.append((re.compile(r"<!--[^\n]*-->"), comment_format))
 
     def highlightBlock(self, text: str):
         for pattern, fmt in self.rules:
@@ -181,6 +220,7 @@ class LayoutCodeEditorWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._syntax_mode: str = "python"
         self._init_ui()
 
     def _init_ui(self):
@@ -192,9 +232,9 @@ class LayoutCodeEditorWidget(QWidget):
         top_bar = QHBoxLayout()
         top_bar.setContentsMargins(0, 0, 0, 0)
 
-        title_lbl = QLabel(tr("studio.code_editor.title", "💻  theme_layout.py (Live Editor)"))
-        title_lbl.setStyleSheet("font-weight: bold; color: #cbd5e1; font-size: 10pt;")
-        top_bar.addWidget(title_lbl)
+        self.title_lbl = QLabel(tr("studio.code_editor.title", "💻  theme_layout.py (Live Editor)"))
+        self.title_lbl.setStyleSheet("font-weight: bold; color: #cbd5e1; font-size: 10pt;")
+        top_bar.addWidget(self.title_lbl)
 
         top_bar.addStretch()
 
@@ -214,6 +254,11 @@ class LayoutCodeEditorWidget(QWidget):
             QPushButton:hover {
                 background: #7c3aed;
             }
+            QPushButton:disabled {
+                background: #1e293b;
+                color: #64748b;
+                border: 1px solid #334155;
+            }
         """)
         self.btn_apply.clicked.connect(self._on_apply_clicked)
         top_bar.addWidget(self.btn_apply)
@@ -226,6 +271,22 @@ class LayoutCodeEditorWidget(QWidget):
         self.editor.textChanged.connect(self._validate_syntax)
         layout.addWidget(self.editor)
 
+    def set_syntax_mode(self, mode: str):
+        """Alterna entre modo Python ('python') y HyperSpin XML ('xml')."""
+        norm = "xml" if str(mode).strip().lower() == "xml" else "python"
+        if norm == self._syntax_mode:
+            return
+        self._syntax_mode = norm
+        if self.highlighter is not None:
+            self.highlighter.setDocument(None)
+        if norm == "xml":
+            self.title_lbl.setText(tr("studio.code_editor.xml_title", "📄  Theme.xml (HyperSpin Live Editor)"))
+            self.highlighter = XmlHighlighter(self.editor.document())
+        else:
+            self.title_lbl.setText(tr("studio.code_editor.title", "💻  theme_layout.py (Live Editor)"))
+            self.highlighter = PythonHighlighter(self.editor.document())
+        self._validate_syntax()
+
     def set_code(self, code: str):
         """Asigna el contenido del código."""
         self.editor.setPlainText(code)
@@ -236,8 +297,30 @@ class LayoutCodeEditorWidget(QWidget):
         return self.editor.toPlainText()
 
     def _validate_syntax(self) -> bool:
-        """Verifica la validez sintáctica de Python mediante ast.parse."""
+        """Verifica la validez sintáctica de Python (ast.parse) o XML (ET.fromstring)."""
         code = self.editor.toPlainText()
+        if self._syntax_mode == "xml":
+            stripped = code.strip()
+            if not stripped:
+                self.status_lbl.setText(tr("studio.code_editor.xml_empty", "⚠ Empty XML"))
+                self.status_lbl.setStyleSheet("color: #f87171; font-size: 9pt; font-weight: bold;")
+                self.btn_apply.setEnabled(False)
+                return False
+            try:
+                ET.fromstring(stripped)
+                self.status_lbl.setText(tr("studio.code_editor.valid_xml", "✓ Valid XML"))
+                self.status_lbl.setStyleSheet("color: #4ade80; font-size: 9pt; font-weight: bold;")
+                self.btn_apply.setEnabled(True)
+                return True
+            except ET.ParseError as e:
+                line_no = e.position[0] if hasattr(e, "position") and e.position else 1
+                self.status_lbl.setText(
+                    tr("studio.code_editor.xml_error", "⚠ XML Error Line {line}: {msg}", line=line_no, msg=str(e))
+                )
+                self.status_lbl.setStyleSheet("color: #f87171; font-size: 9pt; font-weight: bold;")
+                self.btn_apply.setEnabled(False)
+                return False
+
         try:
             ast.parse(code)
             self.status_lbl.setText(tr("studio.code_editor.valid_syntax", "✓ Valid Syntax"))
@@ -249,6 +332,7 @@ class LayoutCodeEditorWidget(QWidget):
                 tr("studio.code_editor.syntax_error", "⚠ Error Line {line}: {msg}", line=e.lineno, msg=e.msg)
             )
             self.status_lbl.setStyleSheet("color: #f87171; font-size: 9pt; font-weight: bold;")
+            self.btn_apply.setEnabled(False)
             return False
 
     def _on_apply_clicked(self):

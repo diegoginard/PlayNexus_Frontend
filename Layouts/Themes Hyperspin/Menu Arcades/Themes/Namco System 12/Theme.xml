@@ -1,14 +1,16 @@
-<Theme>
-    <video w="544.5"
-           h="408.3"
-           x="571"
-           y="435"
+<Theme base_w="1920" base_h="1080">
+    <video w="752"
+           h="552"
+           x="1071"
+           y="612"
            r="0"
            rx="0"
            ry="0"
            below="true"
            overlaybelow="false"
-           overlayoffsetx="0"
+           overlayw="795"
+           overlayh="596"
+           overlayoffsetx="-0.7"
            overlayoffsety="0"
            forceaspect="none"
            time="1"
@@ -23,8 +25,8 @@
            type="fade"
            start="right"
            rest="none"/>
-    <artwork1 x="828" y="630" r="0" time="2" delay ="2" type="pixelate" start="none" rest="none"/>
-    <artwork2 x="277" y="444" r="0" time="1" delay ="1" type="fade" start="left" rest="hover horizontal"/>
-    <artwork3 x="273" y="555" r="0" time="1" delay ="0.7" type="fade" start="bottom" rest="none"/>
-    <artwork4 x="512" y="120" r="0" time="1" delay ="1.2" type="fade" start="top" rest="none"/>
+    <artwork1 x="1553" y="886" w="600" h="470" r="0" time="2" delay="2" type="pixelate" start="none" rest="none"/>
+    <artwork2 x="519" y="624" w="429" h="963" r="0" time="1" delay="1" type="fade" start="left" rest="hover horizontal"/>
+    <artwork3 x="512" y="780" w="854" h="624" r="0" time="1" delay="0.7" type="fade" start="bottom" rest="none"/>
+    <artwork4 x="960" y="169" w="1440" h="321" r="0" time="1" delay="1.2" type="fade" start="top" rest="none"/>
 </Theme>

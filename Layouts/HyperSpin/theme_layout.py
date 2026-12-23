@@ -9,6 +9,9 @@ from playnexus.services.media import find_media_file, IMAGE_EXTS, VIDEO_EXTS
 from playnexus.services.hyperspin_theme import (
     HyperSpinLayerSpec,
     HyperSpinThemeSpec,
+    clear_hyperspin_theme_cache,
+    compute_hyperspin_layer_transform,
+    decode_swf_image,
     resolve_hyperspin_theme,
 )
 from playnexus.ui.layout_studio.runtime_hook import install_studio_overrides
@@ -60,6 +63,7 @@ class ThemeLayout(CommonThemeLayout):
         super().__init__(theme_name=theme_name, parent=parent)
         self._hs_theme: HyperSpinThemeSpec | None = None
         self._hs_theme_idx: int = -1
+        self._studio_theme_overrides: dict[str, HyperSpinThemeSpec] = {}
         self._default_pix_pointer: QPixmap | None = self._pix_pointer
         self._hs_pix_cache: dict[str, QPixmap] = {}
         self._hs_anim_clock = QElapsedTimer()
@@ -80,14 +84,55 @@ class ThemeLayout(CommonThemeLayout):
         if self.isVisible():
             self.update()
 
+    def set_studio_theme_override(self, spec: HyperSpinThemeSpec | None, item_key: str = "*") -> None:
+        """Inyecta una especificación en vivo desde Layout Studio para previsualizar en Sandbox sin reiniciar."""
+        norm_key = (item_key or "*").strip().lower()
+        if spec is None:
+            self._studio_theme_overrides.pop(norm_key, None)
+        else:
+            self._studio_theme_overrides[norm_key] = spec
+        self._hs_theme_idx = -1
+        self._update_current_selection()
+        self.update()
+
+    def reload_hyperspin_theme(self) -> None:
+        """Limpia cachés de XML/texturas del theme activo y recarga en caliente sin reiniciar."""
+        clear_hyperspin_theme_cache()
+        self._hs_pix_cache.clear()
+        self._hs_theme_idx = -1
+        self._update_current_selection()
+        self.update()
+
     def _pix_from_spec(self, path: str, raw_bytes: bytes | None) -> QPixmap:
-        key = path or (f"bytes:{hash(raw_bytes)}" if raw_bytes else "")
-        if not key:
+        if path:
+            try:
+                st = os.stat(path)
+                key = f"{path}|{st.st_mtime_ns}|{st.st_size}"
+            except OSError:
+                key = path
+        elif raw_bytes:
+            key = f"bytes:{hash(raw_bytes)}"
+        else:
             return QPixmap()
         if key in self._hs_pix_cache:
             return self._hs_pix_cache[key]
-        pm = QPixmap()
         if path:
+            prefix = f"{path}|"
+            for old_k in [k for k in self._hs_pix_cache if k == path or k.startswith(prefix)]:
+                self._hs_pix_cache.pop(old_k, None)
+        pm = QPixmap()
+        if path and path.lower().endswith(".swf"):
+            try:
+                qimg = decode_swf_image(Path(path).read_bytes())
+                if qimg is not None and not qimg.isNull():
+                    pm = QPixmap.fromImage(qimg)
+            except Exception:
+                pass
+        elif raw_bytes and raw_bytes[:3] in (b"CWS", b"FWS"):
+            qimg = decode_swf_image(raw_bytes)
+            if qimg is not None and not qimg.isNull():
+                pm = QPixmap.fromImage(qimg)
+        elif path:
             pm = QPixmap(path)
         elif raw_bytes:
             pm.loadFromData(raw_bytes)
@@ -98,6 +143,12 @@ class ThemeLayout(CommonThemeLayout):
         g = self.games[self.selected_index] if (self.games and 0 <= self.selected_index < len(self.games)) else {}
         list_name = str(g.get("list_name") or g.get("origin_list_name") or "").strip()
         rom_name = str(g.get("rom_name") or g.get("title") or g.get("name") or g.get("platform") or "").strip()
+
+        if self._studio_theme_overrides:
+            if rom_name.lower() in self._studio_theme_overrides:
+                return self._studio_theme_overrides[rom_name.lower()]
+            if "*" in self._studio_theme_overrides:
+                return self._studio_theme_overrides["*"]
 
         list_bezel = str((getattr(self, "list_info", None) or {}).get("bezel_path") or "").strip()
         game_bezel = str(g.get("bezel_path") or "").strip()
@@ -172,51 +223,6 @@ class ThemeLayout(CommonThemeLayout):
             return self._hs_theme.theme_video_path
         return ""
 
-    def _layer_anim_transform(self, layer: HyperSpinLayerSpec, elapsed_s: float) -> tuple[float, float, float, float]:
-        """Retorna (dx, dy, scale, opacity) según animación de entrada y reposo de HyperSpin."""
-        t = elapsed_s - layer.delay
-        if t < 0.0:
-            return 0.0, 0.0, 1.0, 0.0
-
-        dur = max(0.05, layer.time)
-        p = min(1.0, t / dur)
-        # Ease-out cúbico
-        ease = 1.0 - (1.0 - p) ** 3
-
-        dx, dy, scale, opacity = 0.0, 0.0, 1.0, 1.0
-        if layer.anim_type in ("fade", "pixelate"):
-            opacity = ease
-        elif layer.anim_type == "grow":
-            scale = 0.2 + 0.8 * ease
-            opacity = ease
-        elif layer.anim_type == "bounce":
-            # Pequeño rebote al llegar
-            if p < 1.0:
-                ease = 1.0 - abs(math.cos(p * math.pi * 1.5)) * (1.0 - p)
-
-        if p < 1.0 and layer.start != "none":
-            inv = 1.0 - ease
-            if layer.start == "left":
-                dx = -700.0 * inv
-            elif layer.start == "right":
-                dx = 700.0 * inv
-            elif layer.start == "top":
-                dy = -500.0 * inv
-            elif layer.start == "bottom":
-                dy = 500.0 * inv
-
-        # Animación continua de reposo (rest)
-        if p >= 1.0 and layer.rest and layer.rest != "none":
-            rt = elapsed_s - (layer.delay + dur)
-            if "hover horizontal" in layer.rest:
-                dx += math.sin(rt * 2.0) * 14.0
-            elif "hover" in layer.rest:
-                dy += math.sin(rt * 2.2) * 12.0
-            elif "pulse" in layer.rest:
-                scale *= 1.0 + 0.04 * math.sin(rt * 3.0)
-
-        return dx, dy, scale, opacity
-
     def _draw_pointer(self, painter: QPainter, sr: QRect):
         """Dibuja el puntero manteniendo su relación de aspecto original y su animación."""
         if not self._pix_pointer or self._pix_pointer.isNull() or not self.games:
@@ -246,23 +252,24 @@ class ThemeLayout(CommonThemeLayout):
         painter.drawPixmap(ptr_x, ptr_y, ptr_w, ptr_h, self._pix_pointer)
         painter.restore()
 
-    def _draw_hs_layer(self, painter: QPainter, layer: HyperSpinLayerSpec, pm: QPixmap, elapsed_s: float):
+    def _draw_hs_layer(self, painter: QPainter, layer: HyperSpinLayerSpec, pm: QPixmap, elapsed_s: float, size_scale: float = 1080.0 / 768.0):
         if pm.isNull():
             return
-        dx, dy, scale, opacity = self._layer_anim_transform(layer, elapsed_s)
+        dx, dy, sx, sy, opacity, rot_delta = compute_hyperspin_layer_transform(layer, elapsed_s)
         if opacity <= 0.01:
             return
 
-        w = layer.w if layer.w is not None else float(pm.width()) * (1080.0 / 768.0)
-        h = layer.h if layer.h is not None else float(pm.height()) * (1080.0 / 768.0)
+        w = layer.w if layer.w is not None else float(pm.width()) * size_scale
+        h = layer.h if layer.h is not None else float(pm.height()) * size_scale
 
         painter.save()
         painter.setOpacity(opacity)
         painter.translate(layer.x + dx, layer.y + dy)
-        if layer.r:
-            painter.rotate(layer.r)
-        if scale != 1.0:
-            painter.scale(scale, scale)
+        tot_r = layer.r + rot_delta
+        if tot_r:
+            painter.rotate(tot_r)
+        if sx != 1.0 or sy != 1.0:
+            painter.scale(sx, sy)
         painter.drawPixmap(QRectF(-w / 2.0, -h / 2.0, w, h), pm, QRectF(pm.rect()))
         painter.restore()
 
@@ -280,7 +287,7 @@ class ThemeLayout(CommonThemeLayout):
         has_vid = bool(getattr(self, "_current_video_image", None) and not self._current_video_image.isNull())
 
         if v_layer:
-            dx, dy, scale, opacity = self._layer_anim_transform(v_layer, elapsed_s)
+            dx, dy, sx, sy, opacity, rot_delta = compute_hyperspin_layer_transform(v_layer, elapsed_s)
             if opacity <= 0.01:
                 return
             cx, cy = v_layer.x + dx, v_layer.y + dy
@@ -289,8 +296,9 @@ class ThemeLayout(CommonThemeLayout):
             vid_local_rect = QRectF(-vw / 2.0, -vh / 2.0, vw, vh)
 
             if has_ov:
-                ov_w = float(ov_pm.width()) * (1080.0 / 768.0)
-                ov_h = float(ov_pm.height()) * (1080.0 / 768.0)
+                s_sc = theme.size_scale if theme else (1080.0 / 768.0)
+                ov_w = v_layer.overlay_w if v_layer.overlay_w is not None else float(ov_pm.width()) * s_sc
+                ov_h = v_layer.overlay_h if v_layer.overlay_h is not None else float(ov_pm.height()) * s_sc
                 ov_local_rect = QRectF(
                     v_layer.overlay_offset_x - ov_w / 2.0,
                     v_layer.overlay_offset_y - ov_h / 2.0,
@@ -301,10 +309,11 @@ class ThemeLayout(CommonThemeLayout):
             painter.save()
             painter.setOpacity(opacity)
             painter.translate(cx, cy)
-            if v_layer.r:
-                painter.rotate(v_layer.r)
-            if scale != 1.0:
-                painter.scale(scale, scale)
+            tot_r = v_layer.r + rot_delta
+            if tot_r:
+                painter.rotate(tot_r)
+            if sx != 1.0 or sy != 1.0:
+                painter.scale(sx, sy)
 
             if v_layer.overlay_below and has_ov:
                 painter.drawPixmap(ov_local_rect, ov_pm, QRectF(ov_pm.rect()))
@@ -358,13 +367,16 @@ class ThemeLayout(CommonThemeLayout):
             if v_layer and v_layer.below:
                 self._draw_video_and_overlay(painter, theme, v_layer, tv_rect_px, elapsed_s)
 
-            # 3. Artworks 1..4
+            # 3. Artworks dinámicos (artwork1..artworkN en orden numérico)
             if theme:
-                for key in ("artwork1", "artwork2", "artwork3", "artwork4"):
-                    layer = theme.artworks.get(key)
-                    if layer:
-                        pm = self._pix_from_spec(layer.image_path, layer.image_bytes)
-                        self._draw_hs_layer(painter, layer, pm, elapsed_s)
+                art_keys = sorted(
+                    theme.artworks.keys(),
+                    key=lambda k: int(k[7:]) if k.startswith("artwork") and k[7:].isdigit() else 999,
+                )
+                for key in art_keys:
+                    layer = theme.artworks[key]
+                    pm = self._pix_from_spec(layer.image_path, layer.image_bytes)
+                    self._draw_hs_layer(painter, layer, pm, elapsed_s, size_scale=theme.size_scale)
 
             # 4. Video y overlay encima si below == False
             if not (v_layer and v_layer.below):

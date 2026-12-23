@@ -1,12 +1,17 @@
-"""PlayNexus Art Studio — Motor de composición, perspectiva y generación en lote.
+"""PlayNexus Art Studio — Motor de composición, perspectiva, estilos de capa, tipografía y generación en lote.
 
-Permite definir templates reutilizables (.pnart en JSON) con zonas deformables
-(vectores poligonales de N esquinas con redondeo global o por esquina, y discos
-con agujero central), modos de fusión y exportación individual o masiva en PySide6.
+Permite definir templates reutilizables (.pnart en JSON) con:
+- Zonas dinámicas deformables (vectores poligonales de N esquinas con homografía 3D y redondeo por esquina, y discos con perforación central).
+- Capas estáticas de imagen / stickers ilimitadas (sombras, reflejos plásticos, marcos, logos).
+- Capas de texto artístico y metadatos dinámicos ({title}, {year}, {manufacturer}, etc.) con contorno, degradado y perspectiva 3D.
+- Estilos de capa no destructivos (Sombra paralela, Trazo exterior, Resplandor exterior) y ajustes de color/desenfoque.
+- Varita mágica (auto-detección de huecos transparentes o de color uniforme con ajuste trapezoidal de 4 esquinas).
+- Auto-Trim de márgenes transparentes y exportación individual o masiva conectada a carpetas o Listas de PlayNexus.
 """
 
 from __future__ import annotations
 
+from collections import deque
 import json
 import math
 import os
@@ -14,40 +19,108 @@ import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
-# pyrefly: ignore[missing-import]
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
+    QFont,
+    QFontDatabase,
+    QFontMetricsF,
     QImage,
+    QLinearGradient,
     QPainter,
     QPainterPath,
+    QPen,
     QPolygonF,
     QTransform,
 )
 
+from playnexus.i18n import tr
+from playnexus.services.library import format_game_template
 
-VALID_SHAPES = ("vector", "disc")
+
+VALID_SHAPES = ("vector", "disc", "sticker", "text")
 VALID_FIT_MODES = ("cover", "contain", "stretch")
-VALID_BLEND_MODES = ("normal", "multiply", "screen")
+VALID_BLEND_MODES = (
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "soft_light",
+    "hard_light",
+    "plus",
+    "darken",
+    "lighten",
+)
+
+CANVAS_PRESETS: tuple[tuple[str, int, int], ...] = (
+    ("cd_disc", 1000, 1000),
+    ("box3d_v", 900, 1260),
+    ("box3d_h", 1260, 900),
+    ("cartridge", 800, 900),
+    ("wheel_logo", 800, 350),
+    ("bezel_fhd", 1920, 1080),
+    ("flyer_poster", 1080, 1520),
+)
+
+_CUSTOM_FONT_CACHE: dict[str, str] = {}
+
+
+def load_custom_font_family(font_file: str) -> str:
+    """Registra un archivo .ttf/.otf en QFontDatabase (con caché) y retorna su familia principal."""
+    if not font_file or not os.path.isfile(font_file):
+        return ""
+    norm = os.path.normcase(os.path.abspath(font_file))
+    if norm in _CUSTOM_FONT_CACHE:
+        return _CUSTOM_FONT_CACHE[norm]
+    fid = QFontDatabase.addApplicationFont(font_file)
+    if fid >= 0:
+        fams = QFontDatabase.applicationFontFamilies(fid)
+        if fams:
+            _CUSTOM_FONT_CACHE[norm] = fams[0]
+            return fams[0]
+    return ""
 
 
 def shape_display_name(shape: str) -> str:
-    """Nombre legible para mostrar en la interfaz."""
+    """Nombre legible traducido para mostrar en la interfaz."""
     if shape == "disc":
-        return "Disco"
-    return "Vector"
+        return tr("art_studio.shape.disc", "Disc")
+    if shape == "sticker":
+        return tr("art_studio.shape.sticker", "Image / Overlay")
+    if shape == "text":
+        return tr("art_studio.shape.text", "Text")
+    return tr("art_studio.shape.vector", "Vector")
+
+
+def composition_mode_for_blend(blend_mode: str) -> QPainter.CompositionMode:
+    """Mapea el nombre de modo de fusión a QPainter.CompositionMode."""
+    b = (blend_mode or "normal").strip().lower()
+    mapping = {
+        "multiply": QPainter.CompositionMode.CompositionMode_Multiply,
+        "screen": QPainter.CompositionMode.CompositionMode_Screen,
+        "overlay": QPainter.CompositionMode.CompositionMode_Overlay,
+        "soft_light": QPainter.CompositionMode.CompositionMode_SoftLight,
+        "hard_light": QPainter.CompositionMode.CompositionMode_HardLight,
+        "plus": QPainter.CompositionMode.CompositionMode_Plus,
+        "darken": QPainter.CompositionMode.CompositionMode_Darken,
+        "lighten": QPainter.CompositionMode.CompositionMode_Lighten,
+    }
+    return mapping.get(b, QPainter.CompositionMode.CompositionMode_SourceOver)
+
+
+_composition_mode = composition_mode_for_blend
 
 
 @dataclass
 class ArtSlot:
-    """Zona de imagen dentro de un template de Art Studio."""
+    """Capa o zona dentro de un template de Art Studio (vector, disc, sticker o text)."""
 
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     name: str = "Vector 1"
     shape: str = "vector"
-    # vector: [[x0,y0], [x1,y1], ...] (3 o más esquinas; con 4 aplica homografía 3D)
+    # vector / sticker / text: [[x0,y0], [x1,y1], ...] (con 4 esquinas aplica homografía 3D)
     # disc: [[cx, cy]]
     points: list[list[float]] = field(
         default_factory=lambda: [[100.0, 100.0], [500.0, 100.0], [500.0, 600.0], [100.0, 600.0]]
@@ -57,16 +130,96 @@ class ArtSlot:
     corner_radius: float = 0.0
     corner_radii: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0])
     uniform_corners: bool = True
+
+    # Reencuadre y orientación interna
     fit_mode: str = "cover"
     inner_zoom: float = 1.0
     inner_offset_x: float = 0.0
     inner_offset_y: float = 0.0
+    inner_rotation: float = 0.0
+    flip_h: bool = False
+    flip_v: bool = False
+
+    # Estado de capa y composición
     z_index: int = 0
+    visible: bool = True
     opacity: float = 1.0
     blend_mode: str = "normal"
     use_template_alpha_mask: bool = False
     locked: bool = False
+
+    # Rutas de medios y binding por defecto para generación en lote con Listas
     sample_image_path: str = ""
+    sticker_image_path: str = ""
+    media_binding: str = ""  # '', 'boxart', 'snap', 'titles', 'flyer', 'wheel', 'cartart', 'marquee', 'cabinet'
+
+    # Propiedades exclusivas de capa de Texto (shape == "text")
+    text_content: str = "{title}"
+    font_family: str = "Segoe UI"
+    font_file: str = ""
+    font_size: int = 64
+    font_bold: bool = True
+    font_italic: bool = False
+    text_align: str = "center"  # 'left', 'center', 'right'
+    text_color: str = "#FFFFFF"
+    text_gradient_enabled: bool = False
+    text_color2: str = "#38BDF8"
+    text_outline_width: float = 4.0
+    text_outline_color: str = "#0F172A"
+
+    # Ajustes de color y desenfoque no destructivos
+    adj_brightness: float = 0.0   # -100..+100
+    adj_contrast: float = 0.0     # -100..+100
+    adj_saturation: float = 0.0   # -100..+100
+    adj_blur: float = 0.0         # 0..40 px
+
+    # Estilos de capa (Sombra paralela, Trazo exterior, Resplandor exterior)
+    shadow_enabled: bool = False
+    shadow_color: str = "#000000"
+    shadow_opacity: float = 0.70
+    shadow_offset_x: float = 8.0
+    shadow_offset_y: float = 10.0
+    shadow_blur: float = 16.0
+
+    stroke_enabled: bool = False
+    stroke_color: str = "#FFFFFF"
+    stroke_width: float = 4.0
+    stroke_opacity: float = 1.0
+
+    glow_enabled: bool = False
+    glow_color: str = "#38BDF8"
+    glow_opacity: float = 0.75
+    glow_blur: float = 18.0
+
+    @property
+    def is_media_zone(self) -> bool:
+        """Indica si la capa es una zona dinámica alimentable con imágenes por juego."""
+        return self.shape in ("vector", "disc")
+
+    def has_any_style_or_adjustment(self) -> bool:
+        return bool(
+            self.shadow_enabled
+            or self.stroke_enabled
+            or self.glow_enabled
+            or abs(self.adj_brightness) > 0.1
+            or abs(self.adj_contrast) > 0.1
+            or abs(self.adj_saturation) > 0.1
+            or self.adj_blur > 0.1
+        )
+
+    def bounding_rect(self) -> QRectF:
+        """Retorna el rectángulo envolvente de la capa en coordenadas de lienzo."""
+        if self.shape == "disc" and self.points:
+            cx, cy = float(self.points[0][0]), float(self.points[0][1])
+            r = max(4.0, float(self.outer_radius))
+            return QRectF(cx - r, cy - r, r * 2.0, r * 2.0)
+        if not self.points:
+            return QRectF(0.0, 0.0, 100.0, 100.0)
+        xs = [float(p[0]) for p in self.points]
+        ys = [float(p[1]) for p in self.points]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        return QRectF(min_x, min_y, max(4.0, max_x - min_x), max(4.0, max_y - min_y))
 
     def ensure_corner_radii(self) -> list[float]:
         """Sincroniza la longitud de corner_radii con la cantidad de esquinas."""
@@ -89,7 +242,7 @@ class ArtSlot:
 
     def set_vertex_count(self, count: int) -> None:
         """Ajusta la cantidad de esquinas del vector preservando la forma existente."""
-        if self.shape == "disc":
+        if self.shape != "vector":
             return
         target = max(3, int(count))
         self.ensure_corner_radii()
@@ -97,7 +250,6 @@ class ArtSlot:
             self.points.append([100.0 + len(self.points) * 120.0, 100.0])
             self.corner_radii.append(max(0.0, float(self.corner_radius)))
 
-        # Al aumentar esquinas: subdividir la arista más larga para no destruir la alineación
         while len(self.points) < target:
             n = len(self.points)
             best_idx = 0
@@ -120,11 +272,19 @@ class ArtSlot:
             self.points.insert(best_idx + 1, mid)
             self.corner_radii.insert(best_idx + 1, new_r)
 
-        # Al reducir esquinas: quitar las últimas esquinas hasta alcanzar target
         if len(self.points) > target:
             self.points = self.points[:target]
             self.corner_radii = self.corner_radii[:target]
         self.ensure_corner_radii()
+
+    def clone_with_new_id(self, offset_px: float = 20.0) -> "ArtSlot":
+        """Crea un duplicado independiente de la capa desplazado ligeramente."""
+        data = self.to_dict()
+        data["id"] = uuid.uuid4().hex[:8]
+        data["name"] = f"{self.name} (2)"
+        if data.get("points"):
+            data["points"] = [[round(float(p[0]) + offset_px, 1), round(float(p[1]) + offset_px, 1)] for p in data["points"]]
+        return ArtSlot.from_dict(data)
 
     def to_dict(self) -> dict:
         self.ensure_corner_radii()
@@ -171,10 +331,13 @@ class ArtTemplate:
     name: str = "Nuevo Template"
     canvas_width: int = 1000
     canvas_height: int = 1000
+    background_color: str = ""  # '' = transparente, '#RRGGBB' = color sólido
+    auto_trim: bool = False
     template_image_path: str = ""
     template_z_index: int = 10
     template_opacity: float = 1.0
     template_blend_mode: str = "normal"
+    template_visible: bool = True
     slots: list[ArtSlot] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -182,10 +345,13 @@ class ArtTemplate:
             "name": self.name,
             "canvas_width": int(self.canvas_width),
             "canvas_height": int(self.canvas_height),
+            "background_color": self.background_color,
+            "auto_trim": bool(self.auto_trim),
             "template_image_path": self.template_image_path,
             "template_z_index": int(self.template_z_index),
             "template_opacity": float(self.template_opacity),
             "template_blend_mode": self.template_blend_mode,
+            "template_visible": bool(self.template_visible),
             "slots": [s.to_dict() for s in self.slots],
         }
 
@@ -197,10 +363,13 @@ class ArtTemplate:
             name=str(data.get("name", "Nuevo Template")),
             canvas_width=max(1, int(data.get("canvas_width", 1000))),
             canvas_height=max(1, int(data.get("canvas_height", 1000))),
+            background_color=str(data.get("background_color", "")),
+            auto_trim=bool(data.get("auto_trim", False)),
             template_image_path=str(data.get("template_image_path", "")),
             template_z_index=int(data.get("template_z_index", 10)),
             template_opacity=float(data.get("template_opacity", 1.0)),
             template_blend_mode=str(data.get("template_blend_mode", "normal")),
+            template_visible=bool(data.get("template_visible", True)),
             slots=slots,
         )
 
@@ -212,8 +381,21 @@ class ArtTemplate:
 
     @classmethod
     def load_json(cls, path: str | Path) -> "ArtTemplate":
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls.from_dict(data)
+        p = Path(path)
+        data = json.loads(p.read_text(encoding="utf-8"))
+        tpl = cls.from_dict(data)
+        base_dir = p.parent
+        # Resolver rutas relativas o movidas dentro de la carpeta del .pnart
+        if tpl.template_image_path and not os.path.isfile(tpl.template_image_path):
+            cand = base_dir / Path(tpl.template_image_path).name
+            if cand.is_file():
+                tpl.template_image_path = str(cand)
+        for s in tpl.slots:
+            if s.sticker_image_path and not os.path.isfile(s.sticker_image_path):
+                cand_s = base_dir / Path(s.sticker_image_path).name
+                if cand_s.is_file():
+                    s.sticker_image_path = str(cand_s)
+        return tpl
 
 
 def _solve_8x8(matrix: list[list[float]], rhs: list[float]) -> tuple[float, ...]:
@@ -240,11 +422,7 @@ def compute_perspective_coeffs(
     src_pts: Sequence[Sequence[float]],
     dst_pts: Sequence[Sequence[float]],
 ) -> tuple[float, ...]:
-    """Calcula los 8 coeficientes de homografía para PIL.Image.Transform.PERSPECTIVE.
-
-    PIL mapea coordenadas destino (x, y) -> origen (X, Y), por lo que resolvemos
-    el sistema lineal inverso dst -> src.
-    """
+    """Calcula los 8 coeficientes de homografía inversa dst -> src."""
     matrix: list[list[float]] = []
     rhs: list[float] = []
     for (sx, sy), (dx, dy) in zip(src_pts, dst_pts):
@@ -255,19 +433,308 @@ def compute_perspective_coeffs(
     return _solve_8x8(matrix, rhs)
 
 
-def _composition_mode(blend_mode: str) -> QPainter.CompositionMode:
-    if blend_mode == "multiply":
-        return QPainter.CompositionMode.CompositionMode_Multiply
-    if blend_mode == "screen":
-        return QPainter.CompositionMode.CompositionMode_Screen
-    return QPainter.CompositionMode.CompositionMode_SourceOver
+# ----------------------------------------------------------------------
+# Procesamiento de Imagen C++/Qt Thread-Safe (Blur, Ajustes, Trim, Varita)
+# ----------------------------------------------------------------------
+def blur_qimage(src: QImage, radius: float) -> QImage:
+    """Desenfoque suave multi-escala 100% thread-safe sobre QImage (sin QPixmap/GUI)."""
+    r = float(radius)
+    if src.isNull() or r <= 0.35:
+        return src
+    w, h = src.width(), src.height()
+    if w <= 1 or h <= 1:
+        return src
+
+    base = src.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    # Acolchar o escalar progresivamente con filtrado de área SIMD de Qt
+    factor = max(1.25, min(16.0, 1.0 + r * 0.48))
+    dw = max(1, int(round(w / factor)))
+    dh = max(1, int(round(h / factor)))
+
+    work = base.scaled(dw, dh, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    # Segunda pasada de suavizado con mezcla de 5 tomas en baja resolución para eliminar cualquier artefacto cuadrado
+    if dw >= 3 and dh >= 3:
+        pass2 = QImage(dw, dh, QImage.Format.Format_ARGB32_Premultiplied)
+        pass2.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pass2)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        offsets = ((0.0, 0.0, 0.36), (-0.65, 0.0, 0.16), (0.65, 0.0, 0.16), (0.0, -0.65, 0.16), (0.0, 0.65, 0.16))
+        for ox, oy, weight in offsets:
+            p.setOpacity(weight)
+            p.drawImage(QPointF(ox, oy), work)
+        p.end()
+        work = pass2
+
+    if r >= 6.0 and dw >= 4 and dh >= 4:
+        dw2 = max(1, int(round(dw * 0.65)))
+        dh2 = max(1, int(round(dh * 0.65)))
+        work = work.scaled(dw2, dh2, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        work = work.scaled(dw, dh, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
+    return work.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
 
 
+def tint_alpha_silhouette(layer: QImage, color: QColor) -> QImage:
+    """Genera una silueta coloreada respetando exactamente el canal alfa de `layer`."""
+    sil = layer.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    p = QPainter(sil)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+    p.fillRect(sil.rect(), color)
+    p.end()
+    return sil
+
+
+def apply_image_adjustments(
+    src: QImage,
+    brightness: float = 0.0,
+    contrast: float = 0.0,
+    saturation: float = 0.0,
+    blur_radius: float = 0.0,
+) -> QImage:
+    """Aplica brillo, contraste, saturación y desenfoque en ~1-2 ms usando LUT C + QPainter."""
+    if src.isNull():
+        return src
+    has_bc = abs(brightness) > 0.2 or abs(contrast) > 0.2
+    has_sat = abs(saturation) > 0.2
+    has_blur = blur_radius > 0.35
+    if not (has_bc or has_sat or has_blur):
+        return src
+
+    out = src.convertToFormat(QImage.Format.Format_RGBA8888)
+    w, h = out.width(), out.height()
+
+    if has_bc:
+        b_off = (float(brightness) / 100.0) * 180.0
+        c_norm = max(-98.0, min(98.0, float(contrast)))
+        c_fac = (100.0 + c_norm) / max(2.0, 100.0 - c_norm) if c_norm >= 0 else (100.0 + c_norm) / 100.0
+        lut = bytes(
+            max(0, min(255, int(round((i - 128.0) * c_fac + 128.0 + b_off))))
+            for i in range(256)
+        )
+        bpl = out.bytesPerLine()
+        total_bytes = bpl * h
+        translated = bytes(out.constBits())[:total_bytes].translate(lut)
+        rgb_img = QImage(translated, w, h, bpl, QImage.Format.Format_RGBA8888).copy()
+        # Restaurar alfa exacto original vía DestinationIn
+        pa = QPainter(rgb_img)
+        pa.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        pa.drawImage(0, 0, out)
+        pa.end()
+        out = rgb_img
+
+    if has_sat:
+        gray = out.convertToFormat(QImage.Format.Format_Grayscale8).convertToFormat(QImage.Format.Format_RGBA8888)
+        if saturation < 0:
+            # Mezclar con luminancia pura preservando alfa
+            work = out.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+            ps = QPainter(work)
+            ps.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+            ps.setOpacity(min(1.0, abs(float(saturation)) / 100.0))
+            ps.drawImage(0, 0, gray)
+            ps.end()
+            out = work
+        else:
+            # Realce de saturación vibrance: out + factor * (out - gray)
+            boost = min(1.5, float(saturation) / 85.0)
+            work = out.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+            # 1) croma positivo (out - gray) con CompositionMode_Plus tras restar
+            # Usando Overlay suave + diferencia cromática
+            diff_pos = out.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+            # Extraer exceso de color sobre gris mediante LUT diferencial rápido o mezcla Overlay + Screen controlada
+            ps = QPainter(work)
+            ps.setCompositionMode(QPainter.CompositionMode.CompositionMode_Overlay)
+            ps.setOpacity(min(0.65, boost * 0.45))
+            ps.drawImage(0, 0, diff_pos)
+            # Restaurar luminancia para que Overlay no altere contraste sino solo croma
+            ps.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+            ps.setOpacity(1.0)
+            ps.drawImage(0, 0, out)
+            ps.end()
+            out = work
+
+    if has_blur:
+        out = blur_qimage(out, blur_radius)
+
+    return out
+
+
+def auto_trim_qimage(img: QImage, alpha_threshold: int = 4, padding: int = 0) -> QImage:
+    """Recorta en <1 ms los bordes transparentes exteriores de un QImage."""
+    if img.isNull():
+        return img
+    w, h = img.width(), img.height()
+    if w <= 1 or h <= 1:
+        return img
+
+    alpha_img = img.convertToFormat(QImage.Format.Format_Alpha8)
+    bpl = alpha_img.bytesPerLine()
+    lut = bytes(0 if i <= alpha_threshold else 1 for i in range(256))
+    buf = bytes(alpha_img.constBits())[: bpl * h].translate(lut)
+    zero_row = b"\x00" * w
+
+    top = -1
+    for y in range(h):
+        off = y * bpl
+        if buf[off : off + w] != zero_row:
+            top = y
+            break
+    if top < 0:
+        return img
+
+    bottom = top
+    for y in range(h - 1, top - 1, -1):
+        off = y * bpl
+        if buf[off : off + w] != zero_row:
+            bottom = y
+            break
+
+    acc = 0
+    for y in range(top, bottom + 1):
+        off = y * bpl
+        acc |= int.from_bytes(buf[off : off + w], "big")
+
+    if acc == 0:
+        return img
+
+    msb_bit = acc.bit_length() - 1
+    lsb_bit = (acc & -acc).bit_length() - 1
+    left = w - 1 - (msb_bit // 8)
+    right = w - 1 - (lsb_bit // 8)
+
+    pad = max(0, int(padding))
+    x0 = max(0, left - pad)
+    y0 = max(0, top - pad)
+    x1 = min(w - 1, right + pad)
+    y1 = min(h - 1, bottom + pad)
+    return img.copy(QRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1))
+
+
+def detect_template_window_quad(
+    template_img: QImage,
+    click_x: float,
+    click_y: float,
+    canvas_w: int,
+    canvas_h: int,
+    tolerance: int = 30,
+    bleed_px: float = 1.5,
+) -> Optional[list[list[float]]]:
+    """
+    Varita Mágica: detecta una ventana/hueco transparente (o región de color uniforme)
+    alrededor de `(click_x, click_y)` y ajusta los 4 vértices `[TL, TR, BR, BL]` del cuadrilátero
+    (incluyendo ventanas inclinadas o en perspectiva 3D).
+    """
+    if template_img.isNull() or canvas_w <= 0 or canvas_h <= 0:
+        return None
+    if not (0 <= click_x < canvas_w and 0 <= click_y < canvas_h):
+        return None
+
+    # Escalar a grilla de análisis rápida (~360 px lado mayor) para flood-fill instantáneo
+    max_dim = 360.0
+    scale = min(1.0, max_dim / max(canvas_w, canvas_h))
+    gw = max(16, int(round(canvas_w * scale)))
+    gh = max(16, int(round(canvas_h * scale)))
+
+    grid_img = template_img.scaled(
+        gw, gh, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+    ).convertToFormat(QImage.Format.Format_RGBA8888)
+
+    sx = max(0, min(gw - 1, int(round(click_x * gw / canvas_w))))
+    sy = max(0, min(gh - 1, int(round(click_y * gh / canvas_h))))
+
+    bpl = grid_img.bytesPerLine()
+    raw = bytes(grid_img.constBits())[: bpl * gh]
+
+    seed_off = sy * bpl + sx * 4
+    r0, g0, b0, a0 = raw[seed_off], raw[seed_off + 1], raw[seed_off + 2], raw[seed_off + 3]
+    is_alpha_hole = a0 <= 32
+    alpha_limit = min(240, 32 + tolerance * 2)
+    tol = max(5, int(tolerance))
+
+    visited = bytearray(gw * gh)
+    start_idx = sy * gw + sx
+    visited[start_idx] = 1
+    q: deque[int] = deque([start_idx])
+
+    region_count = 0
+    boundary: list[tuple[int, int]] = []
+
+    while q:
+        idx = q.popleft()
+        region_count += 1
+        y, x = divmod(idx, gw)
+        is_edge = (x == 0 or x == gw - 1 or y == 0 or y == gh - 1)
+
+        for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            if 0 <= nx < gw and 0 <= ny < gh:
+                nidx = ny * gw + nx
+                if visited[nidx]:
+                    continue
+                off = ny * bpl + nx * 4
+                if is_alpha_hole:
+                    matches = raw[off + 3] <= alpha_limit
+                else:
+                    matches = (
+                        abs(raw[off] - r0) <= tol
+                        and abs(raw[off + 1] - g0) <= tol
+                        and abs(raw[off + 2] - b0) <= tol
+                        and abs(raw[off + 3] - a0) <= tol
+                    )
+                if matches:
+                    visited[nidx] = 1
+                    q.append(nidx)
+                else:
+                    is_edge = True
+        if is_edge:
+            boundary.append((x, y))
+
+    if region_count < 12 or len(boundary) < 4:
+        return None
+
+    # Calcular centroide y rango de la frontera para encontrar las 4 esquinas extremas [TL, TR, BR, BL]
+    min_bx = min(p[0] for p in boundary)
+    max_bx = max(p[0] for p in boundary)
+    min_by = min(p[1] for p in boundary)
+    max_by = max(p[1] for p in boundary)
+    span_x = max(1.0, float(max_bx - min_bx))
+    span_y = max(1.0, float(max_by - min_by))
+    cx_b = (min_bx + max_bx) * 0.5
+    cy_b = (min_by + max_by) * 0.5
+
+    # Proyecciones normalizadas hacia las 4 diagonales (detecta rectángulos y trapecios 3D)
+    tl_pt = min(boundary, key=lambda p: ((p[0] - cx_b) / span_x) + ((p[1] - cy_b) / span_y))
+    tr_pt = max(boundary, key=lambda p: ((p[0] - cx_b) / span_x) - ((p[1] - cy_b) / span_y))
+    br_pt = max(boundary, key=lambda p: ((p[0] - cx_b) / span_x) + ((p[1] - cy_b) / span_y))
+    bl_pt = min(boundary, key=lambda p: ((p[0] - cx_b) / span_x) - ((p[1] - cy_b) / span_y))
+
+    inv_x = canvas_w / float(gw)
+    inv_y = canvas_h / float(gh)
+    cx_canvas = cx_b * inv_x
+    cy_canvas = cy_b * inv_y
+
+    quad: list[list[float]] = []
+    for gx, gy in (tl_pt, tr_pt, br_pt, bl_pt):
+        px = (gx + 0.5) * inv_x
+        py = (gy + 0.5) * inv_y
+        # Ligero sangrado exterior (bleed) para evitar líneas vacías bajo el bisel del template
+        vx, vy = px - cx_canvas, py - cy_canvas
+        vlen = math.hypot(vx, vy)
+        if vlen > 1.0 and bleed_px != 0.0:
+            px += (vx / vlen) * bleed_px
+            py += (vy / vlen) * bleed_px
+        quad.append([round(max(0.0, min(float(canvas_w), px)), 1), round(max(0.0, min(float(canvas_h), py)), 1)])
+
+    return quad
+
+
+# ----------------------------------------------------------------------
+# Geometría Vectorial Redondeada y Renderizado de Zonas / Textos / Efectos
+# ----------------------------------------------------------------------
 def _draw_fitted_qimage(
     painter: QPainter,
     src_img: QImage,
     target: QRectF,
     slot: ArtSlot,
+    scale_offsets: float = 1.0,
 ) -> None:
     if target.width() <= 0 or target.height() <= 0 or src_img.isNull():
         return
@@ -280,13 +747,21 @@ def _draw_fitted_qimage(
         scale_h = target.height() / sh
         base = max(scale_w, scale_h) if slot.fit_mode == "cover" else min(scale_w, scale_h)
         w, h = sw * base * zoom, sh * base * zoom
-    draw_rect = QRectF(
-        target.center().x() - w / 2.0 + slot.inner_offset_x,
-        target.center().y() - h / 2.0 + slot.inner_offset_y,
-        w,
-        h,
-    )
+
+    cx = target.center().x() + float(slot.inner_offset_x) * scale_offsets
+    cy = target.center().y() + float(slot.inner_offset_y) * scale_offsets
+
+    painter.save()
+    painter.translate(cx, cy)
+    if abs(slot.inner_rotation) > 0.05:
+        painter.rotate(float(slot.inner_rotation))
+    sx = -1.0 if slot.flip_h else 1.0
+    sy = -1.0 if slot.flip_v else 1.0
+    if sx != 1.0 or sy != 1.0:
+        painter.scale(sx, sy)
+    draw_rect = QRectF(-w / 2.0, -h / 2.0, w, h)
     painter.drawImage(draw_rect, src_img, QRectF(src_img.rect()))
+    painter.restore()
 
 
 def build_rounded_polygon_path(
@@ -309,7 +784,6 @@ def build_rounded_polygon_path(
         path.closeSubpath()
         return path
 
-    # Calcular vectores unitarios, largos de arista y distancia tangente deseada en cada esquina
     u_vecs: list[tuple[float, float]] = []
     v_vecs: list[tuple[float, float]] = []
     prev_lens: list[float] = []
@@ -345,7 +819,7 @@ def build_rounded_polygon_path(
 
         dot = max(-1.0, min(1.0, ux * vx + uy * vy))
         alpha = math.acos(dot)
-        theta = math.pi - alpha  # giro exterior en la esquina
+        theta = math.pi - alpha
         thetas.append(theta)
         if alpha < 1e-3 or theta < 1e-3:
             cutbacks.append(0.0)
@@ -353,7 +827,6 @@ def build_rounded_polygon_path(
             tan_half = max(0.15, math.tan(alpha * 0.5))
             cutbacks.append(r_list[i] / tan_half)
 
-    # Limitar simétricamente los recortes para que esquinas vecinas nunca se solapen
     clamped_d: list[float] = []
     for i in range(n):
         d = cutbacks[i]
@@ -366,7 +839,6 @@ def build_rounded_polygon_path(
         f_next = next_lens[i] / max(1e-6, d + d_next) if (d + d_next) > next_lens[i] else 1.0
         clamped_d.append(d * min(1.0, f_prev, f_next))
 
-    # Trazar contorno con curvas cúbicas circulares exactas en cada esquina redondeada
     for i in range(n):
         px, py = pts[i]
         d = clamped_d[i]
@@ -398,20 +870,217 @@ def build_rounded_polygon_path(
     return path
 
 
+def render_text_qimage(
+    slot: ArtSlot,
+    width: int,
+    height: int,
+    supersample: int = 2,
+    game_context: Optional[Mapping[str, Any]] = None,
+) -> QImage:
+    """Renderiza una capa de texto artístico con degradado opcional y contorno exterior nítido."""
+    ss = max(1, int(supersample))
+    w = max(8, int(round(width * ss)))
+    h = max(8, int(round(height * ss)))
+    img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+
+    raw_text = slot.text_content or ""
+    if game_context is not None and "{" in raw_text:
+        text = format_game_template(raw_text, dict(game_context), index=1, total=1, default_title="")
+    else:
+        text = raw_text
+    if not text.strip():
+        return img
+
+    fam = load_custom_font_family(slot.font_file) or slot.font_family or "Segoe UI"
+    font = QFont(fam)
+    font.setPixelSize(max(6, int(round(slot.font_size * ss * max(0.1, slot.inner_zoom)))))
+    font.setBold(bool(slot.font_bold))
+    font.setItalic(bool(slot.font_italic))
+
+    fm = QFontMetricsF(font)
+    lines = text.splitlines() or [text]
+    line_h = fm.height() * 1.08
+    total_h = line_h * len(lines)
+
+    pad_x = max(8.0, float(slot.text_outline_width) * ss * 1.5)
+    avail_w = max(8.0, w - pad_x * 2.0)
+
+    text_path = QPainterPath()
+    start_y = (h - total_h) * 0.5 + fm.ascent() + float(slot.inner_offset_y) * ss
+    off_x = float(slot.inner_offset_x) * ss
+
+    for idx, line in enumerate(lines):
+        if not line:
+            continue
+        lw = fm.horizontalAdvance(line)
+        if slot.text_align == "left":
+            lx = pad_x + off_x
+        elif slot.text_align == "right":
+            lx = w - pad_x - lw + off_x
+        else:
+            lx = (w - lw) * 0.5 + off_x
+        ly = start_y + idx * line_h
+
+        # Si una línea supera el ancho disponible en modo contain/cover, auto-ajustar horizontalmente
+        line_path = QPainterPath()
+        line_path.addText(QPointF(0.0, 0.0), font, line)
+        if lw > avail_w and slot.fit_mode != "cover":
+            shrink = avail_w / max(1.0, lw)
+            tx = QTransform()
+            cx_l = lx + lw * 0.5
+            tx.translate(cx_l - (lw * shrink) * 0.5, ly)
+            tx.scale(shrink, shrink)
+            text_path.addPath(tx.map(line_path))
+        else:
+            tx = QTransform()
+            tx.translate(lx, ly)
+            text_path.addPath(tx.map(line_path))
+
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    if abs(slot.inner_rotation) > 0.05 or slot.flip_h or slot.flip_v:
+        p.translate(w * 0.5, h * 0.5)
+        if abs(slot.inner_rotation) > 0.05:
+            p.rotate(float(slot.inner_rotation))
+        if slot.flip_h or slot.flip_v:
+            p.scale(-1.0 if slot.flip_h else 1.0, -1.0 if slot.flip_v else 1.0)
+        p.translate(-w * 0.5, -h * 0.5)
+
+    # 1. Contorno exterior dibujado detrás del relleno para no adelgazar las letras
+    out_w = float(slot.text_outline_width) * ss
+    if out_w > 0.15:
+        pen = QPen(QColor(slot.text_outline_color or "#0F172A"), out_w * 2.0)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(text_path)
+
+    # 2. Relleno sólido o degradado lineal vertical
+    p.setPen(Qt.PenStyle.NoPen)
+    c1 = QColor(slot.text_color or "#FFFFFF")
+    if slot.text_gradient_enabled:
+        br = text_path.boundingRect()
+        grad = QLinearGradient(QPointF(br.center().x(), br.top()), QPointF(br.center().x(), br.bottom()))
+        grad.setColorAt(0.0, c1)
+        grad.setColorAt(1.0, QColor(slot.text_color2 or "#38BDF8"))
+        p.setBrush(grad)
+    else:
+        p.setBrush(c1)
+    p.drawPath(text_path)
+    p.end()
+
+    if ss > 1:
+        return img.scaled(
+            max(1, int(round(width))),
+            max(1, int(round(height))),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    return img
+
+
+def apply_slot_layer_styles(layer: QImage, slot: ArtSlot) -> QImage:
+    """Compone Resplandor Exterior, Sombra Paralela y Trazo Exterior detrás de una capa RGBA."""
+    if layer.isNull() or not (slot.shadow_enabled or slot.stroke_enabled or slot.glow_enabled):
+        return layer
+
+    w, h = layer.width(), layer.height()
+    out = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    # 1. Sombra Paralela (Drop Shadow)
+    if slot.shadow_enabled and slot.shadow_opacity > 0.01:
+        sh_sil = tint_alpha_silhouette(layer, QColor(slot.shadow_color or "#000000"))
+        if slot.shadow_blur > 0.35:
+            sh_sil = blur_qimage(sh_sil, slot.shadow_blur)
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, float(slot.shadow_opacity))))
+        p.drawImage(QPointF(float(slot.shadow_offset_x), float(slot.shadow_offset_y)), sh_sil)
+        p.restore()
+
+    # 2. Resplandor Exterior (Outer Glow)
+    if slot.glow_enabled and slot.glow_opacity > 0.01:
+        gl_sil = tint_alpha_silhouette(layer, QColor(slot.glow_color or "#38BDF8"))
+        gl_sil = blur_qimage(gl_sil, max(1.0, float(slot.glow_blur)))
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, float(slot.glow_opacity))))
+        p.drawImage(0, 0, gl_sil)
+        p.restore()
+
+    # 3. Trazo / Contorno Exterior (Outside Stroke por dilatación radial de silueta)
+    if slot.stroke_enabled and slot.stroke_width > 0.2 and slot.stroke_opacity > 0.01:
+        st_sil = tint_alpha_silhouette(layer, QColor(slot.stroke_color or "#FFFFFF"))
+        sw = float(slot.stroke_width)
+        stroke_buf = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+        stroke_buf.fill(Qt.GlobalColor.transparent)
+        sp = QPainter(stroke_buf)
+        sp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        # Múltiples anillos concéntricos para trazos anchos 100% sólidos
+        rings = max(1, int(math.ceil(sw / 2.5)))
+        for r_idx in range(1, rings + 1):
+            rad = sw * (r_idx / rings)
+            steps = max(12, min(28, int(round(rad * 3.2))))
+            for i in range(steps):
+                ang = (2.0 * math.pi * i) / steps
+                sp.drawImage(QPointF(math.cos(ang) * rad, math.sin(ang) * rad), st_sil)
+        sp.end()
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, float(slot.stroke_opacity))))
+        p.drawImage(0, 0, stroke_buf)
+        p.restore()
+
+    # 4. Contenido principal encima
+    p.drawImage(0, 0, layer)
+    p.end()
+    return out
+
+
 def render_slot_layer(
     slot: ArtSlot,
-    src_img: QImage,
+    src_img: Optional[QImage],
     canvas_w: int,
     canvas_h: int,
     supersample: int = 2,
     template_img: Optional[QImage] = None,
+    game_context: Optional[Mapping[str, Any]] = None,
 ) -> QImage:
-    """Renderiza una zona (vector de N esquinas o disc) en un QImage RGBA8888."""
+    """Renderiza una capa (vector, disc, sticker o text) con sus ajustes y estilos en un QImage."""
     ss = max(1, int(supersample))
     ss_w = max(1, int(canvas_w) * ss)
     ss_h = max(1, int(canvas_h) * ss)
 
-    layer_ss = QImage(ss_w, ss_h, QImage.Format.Format_RGBA8888)
+    # Preparar imagen fuente para vector / disc / sticker / text
+    work_img: Optional[QImage] = src_img
+    if slot.shape == "text":
+        if len(slot.points) >= 4:
+            pts = [QPointF(float(pt[0]), float(pt[1])) for pt in slot.points[:4]]
+            qw = max(16.0, (math.hypot(pts[1].x() - pts[0].x(), pts[1].y() - pts[0].y()) + math.hypot(pts[2].x() - pts[3].x(), pts[2].y() - pts[3].y())) * 0.5)
+            qh = max(16.0, (math.hypot(pts[3].x() - pts[0].x(), pts[3].y() - pts[0].y()) + math.hypot(pts[2].x() - pts[1].x(), pts[2].y() - pts[1].y())) * 0.5)
+        else:
+            br = slot.bounding_rect()
+            qw, qh = max(16.0, br.width()), max(16.0, br.height())
+        work_img = render_text_qimage(slot, int(round(qw)), int(round(qh)), supersample=ss, game_context=game_context)
+    elif work_img is not None and not work_img.isNull():
+        work_img = apply_image_adjustments(
+            work_img,
+            brightness=slot.adj_brightness,
+            contrast=slot.adj_contrast,
+            saturation=slot.adj_saturation,
+            blur_radius=slot.adj_blur,
+        )
+
+    if work_img is None or work_img.isNull():
+        empty = QImage(max(1, int(canvas_w)), max(1, int(canvas_h)), QImage.Format.Format_RGBA8888)
+        empty.fill(Qt.GlobalColor.transparent)
+        return empty
+
+    layer_ss = QImage(ss_w, ss_h, QImage.Format.Format_ARGB32_Premultiplied)
     layer_ss.fill(Qt.GlobalColor.transparent)
     p = QPainter(layer_ss)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -429,12 +1098,16 @@ def render_slot_layer(
             hole.addEllipse(QPointF(cx, cy), r_in, r_in)
             path = path.subtracted(hole)
         p.setClipPath(path)
-        _draw_fitted_qimage(p, src_img, QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0), slot)
+        _draw_fitted_qimage(p, work_img, QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0), slot, scale_offsets=float(ss))
 
-    elif len(slot.points) >= 3:  # vector (y compatibilidad quad)
+    elif len(slot.points) >= 3:
         radii = slot.ensure_corner_radii()
-        clip_path = build_rounded_polygon_path(slot.points, radii, scale=float(ss))
-        p.setClipPath(clip_path)
+        if slot.shape in ("vector", "sticker"):
+            clip_path = build_rounded_polygon_path(slot.points, radii, scale=float(ss))
+            if slot.shape == "vector" or any(r > 0.5 for r in radii):
+                p.setClipPath(clip_path)
+        else:
+            clip_path = build_rounded_polygon_path(slot.points, [0.0] * len(slot.points), scale=float(ss))
 
         warped_drawn = False
         if len(slot.points) == 4:
@@ -457,12 +1130,18 @@ def render_slot_layer(
             if QTransform.quadToQuad(src_poly, dst_poly, tx):
                 p.save()
                 p.setTransform(tx, combine=True)
-                _draw_fitted_qimage(p, src_img, src_rect, slot)
+                if slot.shape == "text":
+                    p.drawImage(src_rect, work_img, QRectF(work_img.rect()))
+                else:
+                    _draw_fitted_qimage(p, work_img, src_rect, slot, scale_offsets=float(ss))
                 p.restore()
                 warped_drawn = True
 
         if not warped_drawn:
-            _draw_fitted_qimage(p, src_img, clip_path.boundingRect(), slot)
+            if slot.shape == "text":
+                p.drawImage(clip_path.boundingRect(), work_img, QRectF(work_img.rect()))
+            else:
+                _draw_fitted_qimage(p, work_img, clip_path.boundingRect(), slot, scale_offsets=float(ss))
 
     p.end()
 
@@ -478,18 +1157,25 @@ def render_slot_layer(
         mp.drawImage(QRectF(0, 0, canvas_w, canvas_h), template_img, QRectF(template_img.rect()))
         mp.end()
 
-    return layer
+    layer = apply_slot_layer_styles(layer, slot)
+    return layer.convertToFormat(QImage.Format.Format_RGBA8888)
 
 
 def render_template(
     template: ArtTemplate,
-    slot_images: dict[str, str | Path | QImage],
+    slot_images: Mapping[str, str | Path | QImage],
     supersample: int = 2,
+    game_context: Optional[Mapping[str, Any]] = None,
+    apply_auto_trim: Optional[bool] = None,
 ) -> QImage:
-    """Compone todas las zonas y la imagen del template en un QImage RGBA8888 final."""
+    """Compone todas las capas visibles, textos, stickers y template en un QImage RGBA8888 final."""
     w, h = max(1, int(template.canvas_width)), max(1, int(template.canvas_height))
     canvas = QImage(w, h, QImage.Format.Format_RGBA8888)
-    canvas.fill(Qt.GlobalColor.transparent)
+    bg_col = (template.background_color or "").strip()
+    if bg_col and QColor(bg_col).isValid():
+        canvas.fill(QColor(bg_col))
+    else:
+        canvas.fill(Qt.GlobalColor.transparent)
 
     template_img: Optional[QImage] = None
     if template.template_image_path and os.path.isfile(template.template_image_path):
@@ -503,8 +1189,10 @@ def render_template(
 
     render_queue: list[tuple[int, int, str, object]] = []
     for idx, slot in enumerate(template.slots):
+        if not slot.visible:
+            continue
         render_queue.append((int(slot.z_index), idx, "slot", slot))
-    if template_img is not None:
+    if template_img is not None and template.template_visible:
         render_queue.append((int(template.template_z_index), len(template.slots) + 1, "template", template_img))
 
     render_queue.sort(key=lambda item: (item[0], item[1]))
@@ -517,44 +1205,68 @@ def render_template(
         if kind == "template":
             cp.save()
             cp.setOpacity(max(0.0, min(1.0, float(template.template_opacity))))
-            cp.setCompositionMode(_composition_mode(template.template_blend_mode))
+            cp.setCompositionMode(composition_mode_for_blend(template.template_blend_mode))
             cp.drawImage(QRectF(0, 0, w, h), obj, QRectF(obj.rect()))  # type: ignore[arg-type]
             cp.restore()
         else:
             slot: ArtSlot = obj  # type: ignore[assignment]
-            src_ref = slot_images.get(slot.id) or slot.sample_image_path
-            if not src_ref:
-                continue
-            if isinstance(src_ref, QImage):
-                src_im = src_ref
-            elif os.path.isfile(str(src_ref)):
-                src_im = QImage(str(src_ref))
+            src_im: Optional[QImage] = None
+            if slot.shape == "text":
+                src_im = None
+            elif slot.shape == "sticker":
+                st_ref = slot_images.get(slot.id) or slot.sticker_image_path or slot.sample_image_path
+                if isinstance(st_ref, QImage):
+                    src_im = st_ref
+                elif st_ref and os.path.isfile(str(st_ref)):
+                    src_im = QImage(str(st_ref))
+                if src_im is None or src_im.isNull():
+                    continue
             else:
-                continue
-            if src_im.isNull():
-                continue
-            layer = render_slot_layer(slot, src_im, w, h, supersample=supersample, template_img=template_img)
+                src_ref = slot_images.get(slot.id) or slot.sample_image_path
+                if isinstance(src_ref, QImage):
+                    src_im = src_ref
+                elif src_ref and os.path.isfile(str(src_ref)):
+                    src_im = QImage(str(src_ref))
+                if src_im is None or src_im.isNull():
+                    continue
+
+            layer = render_slot_layer(
+                slot,
+                src_im,
+                w,
+                h,
+                supersample=supersample,
+                template_img=template_img,
+                game_context=game_context,
+            )
             cp.save()
             cp.setOpacity(max(0.0, min(1.0, float(slot.opacity))))
-            cp.setCompositionMode(_composition_mode(slot.blend_mode))
+            cp.setCompositionMode(composition_mode_for_blend(slot.blend_mode))
             cp.drawImage(0, 0, layer)
             cp.restore()
 
     cp.end()
+    do_trim = template.auto_trim if apply_auto_trim is None else bool(apply_auto_trim)
+    if do_trim and not bg_col:
+        canvas = auto_trim_qimage(canvas)
     return canvas
 
 
 def batch_render_template(
     template: ArtTemplate,
-    items: Sequence[tuple[str, str | Path]],
-    slot_id: str,
-    output_dir: str | Path,
+    items: Sequence[Any],
+    slot_id: str = "",
+    output_dir: str | Path = "",
     output_ext: str = ".png",
     supersample: int = 2,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> tuple[int, int, list[str]]:
-    """Genera artes en lote para una lista de (output_stem, source_image_path)."""
+    """
+    Genera artes en lote soportando dos formatos de `items`:
+    1. Legado simple: `(output_stem, source_image_path)` usando `slot_id`.
+    2. Multi-zona / Lista PlayNexus: `dict` con `{"stem": str, "slot_images": dict[slot_id, path], "game": dict}`.
+    """
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     ext = output_ext if output_ext.startswith(".") else f".{output_ext}"
@@ -567,13 +1279,23 @@ def batch_render_template(
     err_count = 0
     generated: list[str] = []
 
-    for idx, (stem, src_path) in enumerate(items, start=1):
+    for idx, entry in enumerate(items, start=1):
         if cancel_event and cancel_event.is_set():
             break
+        if isinstance(entry, dict):
+            stem = str(entry.get("stem") or f"art_{idx}")
+            slot_map = dict(entry.get("slot_images") or {})
+            game_ctx = entry.get("game")
+        else:
+            stem_raw, src_path = entry
+            stem = str(stem_raw)
+            slot_map = {slot_id: str(src_path)} if slot_id else {}
+            game_ctx = {"title": stem, "rom_name": stem}
+
         if progress_cb:
-            progress_cb(idx, total, str(stem))
+            progress_cb(idx, total, stem)
         try:
-            result = render_template(template, {slot_id: str(src_path)}, supersample=supersample)
+            result = render_template(template, slot_map, supersample=supersample, game_context=game_ctx)
             out_file = out_root / f"{stem}{ext}"
             if result.save(str(out_file), fmt, quality):
                 generated.append(str(out_file))

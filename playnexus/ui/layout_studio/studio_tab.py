@@ -10,17 +10,30 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, QRect, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
     QSplitter, QTabWidget, QMessageBox, QInputDialog, QDialog,
     QDialogButtonBox, QFormLayout, QLineEdit, QListWidget, QListWidgetItem,
-    QSlider, QFrame, QSizePolicy
+    QSlider, QFrame, QSizePolicy, QFileDialog, QCheckBox
 )
 
 from playnexus.i18n import tr
 from playnexus.services.library import discover_dynamic_columns_from_games
 from playnexus.services.themes import get_layouts_root, get_all_theme_layouts
+from playnexus.services.hyperspin_theme import (
+    HyperSpinLayerSpec,
+    HyperSpinThemeSpec,
+    PN_BASE_H,
+    PN_BASE_W,
+    clear_hyperspin_theme_cache,
+    create_default_hyperspin_theme,
+    decode_swf_image,
+    load_hyperspin_theme_folder,
+    parse_hyperspin_xml,
+    resolve_hyperspin_theme,
+    serialize_hyperspin_xml,
+)
 from playnexus.ui.layout_studio.models import LayoutProject, LayoutElement
 from playnexus.ui.layout_studio.templates import (
     TEMPLATES_LIBRARY, generate_layout_code, create_arcade_cabinet_template,
@@ -96,7 +109,10 @@ class LayoutStudioWidget(QWidget):
         super().__init__(parent)
         self.db = db
         self.current_project: LayoutProject | None = None
+        self.current_list_row: dict[str, Any] | None = None
         self.current_list_games: list[dict[str, Any]] = []
+        self._custom_hs_folder_override: str = ""
+        self._timeline_max_steps: int = 500
         self._is_syncing = False
         self._cached_code: str = ""
         self._pending_code_sync: bool = False
@@ -190,6 +206,11 @@ class LayoutStudioWidget(QWidget):
             }
             QPushButton:hover {
                 background: #475569;
+            }
+            QPushButton:disabled {
+                background: #1e293b;
+                color: #64748b;
+                border: 1px solid #334155;
             }
         """)
         self.btn_save_as.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
@@ -378,6 +399,55 @@ class LayoutStudioWidget(QWidget):
 
         main_layout.addLayout(row2_layout)
 
+        # Fila 3 contextual: Barra exclusiva de edición de Themes HyperSpin (visible solo con layout HyperSpin)
+        self.hs_toolbar_frame = QFrame()
+        self.hs_toolbar_frame.setVisible(False)
+        self.hs_toolbar_frame.setStyleSheet("""
+            QFrame {
+                background: #0f172a;
+                border: 1px solid #1e3a8a;
+                border-radius: 6px;
+                padding: 3px 8px;
+            }
+        """)
+        hs_bar = QHBoxLayout(self.hs_toolbar_frame)
+        hs_bar.setContentsMargins(6, 3, 6, 3)
+        hs_bar.setSpacing(10)
+
+        lbl_hs_badge = QLabel(tr("studio.hs.toolbar_badge", "🎯 HyperSpin Theme:"))
+        lbl_hs_badge.setStyleSheet("color: #38bdf8; font-weight: bold; border: none;")
+        hs_bar.addWidget(lbl_hs_badge)
+
+        self.lbl_hs_active_path = QLabel("")
+        self.lbl_hs_active_path.setStyleSheet("color: #e2e8f0; font-family: monospace; font-size: 8.5pt; border: none;")
+        hs_bar.addWidget(self.lbl_hs_active_path, 1)
+
+        self.btn_hs_create_xml = QPushButton(tr("studio.hs.btn_create_theme", "➕ Create Theme.xml"))
+        self.btn_hs_create_xml.setVisible(False)
+        self.btn_hs_create_xml.setStyleSheet(
+            "background: #0284c7; color: #ffffff; font-weight: bold; padding: 4px 10px; border-radius: 4px;"
+        )
+        self.btn_hs_create_xml.clicked.connect(self._on_create_hyperspin_theme_for_current)
+        hs_bar.addWidget(self.btn_hs_create_xml)
+
+        self.btn_hs_open_folder = QPushButton(tr("studio.hs.btn_open_folder", "📂 Open Theme Folder…"))
+        self.btn_hs_open_folder.setToolTip(
+            tr("studio.hs.btn_open_folder_tip", "Open any HyperSpin theme folder directly to edit its Theme.xml")
+        )
+        self.btn_hs_open_folder.setStyleSheet(
+            "background: #1e293b; color: #f8fafc; border: 1px solid #334155; font-weight: bold; padding: 4px 10px; border-radius: 4px;"
+        )
+        self.btn_hs_open_folder.clicked.connect(self._on_open_custom_hyperspin_folder)
+        hs_bar.addWidget(self.btn_hs_open_folder)
+
+        self.chk_hs_wheel_guide = QCheckBox(tr("studio.hs.chk_wheel_guide", "👁 Wheel & Pointer Guide"))
+        self.chk_hs_wheel_guide.setChecked(True)
+        self.chk_hs_wheel_guide.setStyleSheet("color: #cbd5e1; font-weight: bold; border: none;")
+        self.chk_hs_wheel_guide.toggled.connect(self._on_hs_wheel_guide_toggled)
+        hs_bar.addWidget(self.chk_hs_wheel_guide)
+
+        main_layout.addWidget(self.hs_toolbar_frame)
+
         # -------------------------------------------------------------
         # 2. ÁREA CENTRAL SPLITTER (CANVAS + TIMELINE A LA IZQUIERDA, EDITOR/INSPECTOR A LA DERECHA)
         # -------------------------------------------------------------
@@ -527,6 +597,7 @@ class LayoutStudioWidget(QWidget):
         self.inspector.layer_visibility_changed.connect(self._on_layer_visibility_changed)
         self.inspector.skew_mode_toggled.connect(self.canvas.set_skew_mode)
         self.inspector.project_effects_changed.connect(self._on_project_effects_changed)
+        self.inspector.preview_animation_requested.connect(self._play_full_scene_from_start)
         self.side_tabs.addTab(self.inspector, tr("studio.tabs.inspector", "🎨  Visual Inspector"))
 
         self.code_editor = LayoutCodeEditorWidget(self)
@@ -541,6 +612,34 @@ class LayoutStudioWidget(QWidget):
     # -------------------------------------------------------------
     # CONTROL DE LÍNEA TEMPORAL DE ANIMACIÓN
     # -------------------------------------------------------------
+    def _compute_timeline_max_seconds(self) -> float:
+        if self.current_project and getattr(self.current_project, "is_hyperspin_theme", False):
+            max_end = 1.5
+            for e in self.current_project.elements:
+                if e.hs_tag and e.hs_tag not in ("background", "video_overlay"):
+                    end_t = float(e.anim_delay or 0.0) + max(0.05, float(e.anim_duration or 0.8))
+                    if end_t > max_end:
+                        max_end = end_t
+            return min(25.0, max(6.0, round(max_end + 3.0, 1)))
+        return 5.0
+
+    def _refresh_timeline_range(self, reset_pos: bool = False):
+        max_sec = self._compute_timeline_max_seconds()
+        self._timeline_max_steps = max(100, int(round(max_sec * 100)))
+        self.slider_timeline.blockSignals(True)
+        self.slider_timeline.setRange(0, self._timeline_max_steps)
+        if reset_pos or self.slider_timeline.value() > self._timeline_max_steps:
+            self.slider_timeline.setValue(0)
+        cur_val = self.slider_timeline.value()
+        self.slider_timeline.blockSignals(False)
+        self.lbl_timeline_time.setText(f"{cur_val / 100.0:.2f}s / {max_sec:.2f}s")
+
+    def _play_full_scene_from_start(self):
+        self._refresh_timeline_range(reset_pos=True)
+        self.canvas.apply_animation_time(0.0, preview_active=True)
+        if not self._timeline_playing:
+            self._toggle_timeline_play()
+
     def _toggle_timeline_play(self):
         """Alterna entre reproducir y pausar la animación del layout a 60 FPS."""
         self._timeline_playing = not self._timeline_playing
@@ -553,8 +652,9 @@ class LayoutStudioWidget(QWidget):
                 }
                 QPushButton:hover { background: #fbbf24; }
             """)
-            if self.slider_timeline.value() >= 500:
+            if self.slider_timeline.value() >= self._timeline_max_steps:
                 self.slider_timeline.setValue(0)
+            self.canvas.apply_animation_time(self.slider_timeline.value() / 100.0, preview_active=True)
             self._timeline_timer.start()
         else:
             self._timeline_timer.stop()
@@ -574,24 +674,23 @@ class LayoutStudioWidget(QWidget):
     def _on_timeline_step(self, delta_s: float):
         """Avanza o retrocede la línea temporal en pasos de delta_s segundos."""
         steps = int(delta_s * 100)
-        new_val = max(0, min(500, self.slider_timeline.value() + steps))
+        new_val = max(0, min(self._timeline_max_steps, self.slider_timeline.value() + steps))
         self.slider_timeline.setValue(new_val)
 
     def _on_timeline_tick(self):
         """Tic del temporizador a 60 FPS para avanzar el slider de la línea temporal."""
         val = self.slider_timeline.value()
-        if val >= 500:
-            # Al llegar a 5.00s, reiniciar automáticamente al inicio (ciclo continuo)
+        if val >= self._timeline_max_steps:
             self.slider_timeline.setValue(0)
         else:
-            # Cada tic de 16ms equivale a 1.6 centésimas de segundo (aprox 2 pasos)
-            self.slider_timeline.setValue(min(500, val + 2))
+            self.slider_timeline.setValue(min(self._timeline_max_steps, val + 2))
 
     def _on_timeline_slider_changed(self, value: int):
-        """Controlador del cambio en el slider de tiempo (0 a 500 = 0.00s a 5.00s)."""
+        """Controlador del cambio en el slider de tiempo."""
         seconds = value / 100.0
-        self.lbl_timeline_time.setText(f"{seconds:.2f}s / 5.00s")
-        self.canvas.apply_animation_time(seconds)
+        max_sec = self._timeline_max_steps / 100.0
+        self.lbl_timeline_time.setText(f"{seconds:.2f}s / {max_sec:.2f}s")
+        self.canvas.apply_animation_time(seconds, preview_active=True)
 
     # -------------------------------------------------------------
     # GESTIÓN DE LISTAS Y JUEGOS DE MUESTRA
@@ -611,9 +710,15 @@ class LayoutStudioWidget(QWidget):
 
         if lists:
             for l in lists:
-                count = l.get("game_count", 0)
-                name = l.get("name", tr("studio.list.fallback_name", "List"))
-                self.cb_lists.addItem(f"📁 {name} ({count})", l.get("id"))
+                ld = dict(l)
+                count = ld.get("game_count", 0)
+                if ld.get("list_type") == "menu" and self.db:
+                    try:
+                        count = len(self.db.get_menu_items(ld.get("id")))
+                    except Exception:
+                        pass
+                name = ld.get("name", tr("studio.list.fallback_name", "List"))
+                self.cb_lists.addItem(f"📁 {name} ({count})", ld.get("id"))
         else:
             self.cb_lists.addItem(tr("studio.list.default_sample", "📁 Default List (Sample)"), None)
 
@@ -633,10 +738,45 @@ class LayoutStudioWidget(QWidget):
 
         list_id = self.cb_lists.itemData(index)
         self.current_list_games = []
+        self.current_list_row = None
+        self._custom_hs_folder_override = ""
 
         if self.db and list_id:
             try:
-                self.current_list_games = self.db.get_games(list_id)
+                raw_list = self.db.get_list(list_id)
+                if raw_list:
+                    self.current_list_row = dict(raw_list)
+                if self.current_list_row and self.current_list_row.get("list_type") == "menu":
+                    rl = self.current_list_row
+                    targets = self.db.get_menu_items(list_id)
+                    items: list[dict[str, Any]] = []
+                    for t in targets:
+                        td = dict(t)
+                        title = td.get("name", "")
+                        platform = td.get("platform") or title
+                        items.append({
+                            "id": td.get("id"),
+                            "target_list_id": td.get("id"),
+                            "is_menu_target": True,
+                            "title": title,
+                            "name": title,
+                            "rom_path": "",
+                            "list_id": list_id,
+                            "platform": platform,
+                            "media_path": rl.get("media_path", ""),
+                            "boxart_path": rl.get("boxart_path", ""),
+                            "flyer_path": rl.get("flyer_path", ""),
+                            "wheel_path": rl.get("wheel_path", ""),
+                            "video_path": rl.get("video_path", ""),
+                            "cartart_path": rl.get("cartart_path", ""),
+                            "cabinet_path": rl.get("cabinet_path", ""),
+                            "marquee_path": rl.get("marquee_path", ""),
+                            "bezel_path": rl.get("bezel_path", ""),
+                            "source": "menu",
+                        })
+                    self.current_list_games = items
+                else:
+                    self.current_list_games = [dict(g) for g in self.db.get_games(list_id)]
             except Exception:
                 pass
 
@@ -683,10 +823,395 @@ class LayoutStudioWidget(QWidget):
             self.cb_sample_games.setCurrentIndex(0)
             self._on_sample_game_changed(0)
 
+    def _is_hyperspin_mode(self) -> bool:
+        return self.cb_layouts.currentText().strip().lower() == "hyperspin"
+
+    @staticmethod
+    def _measure_hs_asset_size(path: str, raw_bytes: bytes | None) -> tuple[float, float]:
+        if path and os.path.isfile(path):
+            if path.lower().endswith(".swf"):
+                try:
+                    qimg = decode_swf_image(Path(path).read_bytes())
+                    if qimg is not None and not qimg.isNull():
+                        return float(qimg.width()), float(qimg.height())
+                except Exception:
+                    pass
+            else:
+                pm = QPixmap(path)
+                if not pm.isNull():
+                    return float(pm.width()), float(pm.height())
+        elif raw_bytes:
+            if raw_bytes[:3] in (b"CWS", b"FWS"):
+                qimg = decode_swf_image(raw_bytes)
+                if qimg is not None and not qimg.isNull():
+                    return float(qimg.width()), float(qimg.height())
+            else:
+                pm = QPixmap()
+                if pm.loadFromData(raw_bytes) and not pm.isNull():
+                    return float(pm.width()), float(pm.height())
+        return 0.0, 0.0
+
+    @staticmethod
+    def _active_item_key(game: dict[str, Any] | None) -> str:
+        if not game:
+            return ""
+        return str(
+            game.get("rom_name") or game.get("title") or game.get("name") or game.get("platform") or ""
+        ).strip()
+
+    def _resolve_current_hs_spec_and_folder(self) -> tuple[HyperSpinThemeSpec | None, str]:
+        """Resuelve el HyperSpinThemeSpec del ítem activo (o carpeta abierta manualmente) y su carpeta destino."""
+        if self._custom_hs_folder_override and os.path.isdir(self._custom_hs_folder_override):
+            spec = load_hyperspin_theme_folder(self._custom_hs_folder_override)
+            return spec, self._custom_hs_folder_override
+
+        game = self.cb_sample_games.currentData() or {}
+        list_name = str(
+            game.get("list_name")
+            or game.get("origin_list_name")
+            or (self.current_list_row or {}).get("name", "")
+        ).strip()
+        rom_name = self._active_item_key(game)
+
+        list_bezel = str((self.current_list_row or {}).get("bezel_path") or "").strip()
+        game_bezel = str(game.get("bezel_path") or "").strip()
+        roots = [list_bezel, game_bezel] if game.get("is_menu_target") else [game_bezel, list_bezel]
+
+        for root in roots:
+            if not root or not os.path.isdir(root):
+                continue
+            spec = resolve_hyperspin_theme(root, list_name=list_name, rom_name=rom_name)
+            if spec is not None:
+                folder = str(Path(spec.source_path).parent if spec.is_zip else Path(spec.source_path))
+                return spec, folder
+
+        # Si no existe Theme.xml todavía, sugerir la ruta donde se crearía
+        primary_root = next((r for r in roots if r and os.path.isdir(r)), "")
+        if primary_root and rom_name:
+            return None, str(Path(primary_root) / rom_name)
+        if primary_root:
+            return None, primary_root
+        return None, ""
+
+    def _build_hyperspin_project(
+        self,
+        layout_folder: str,
+        spec: HyperSpinThemeSpec | None,
+        theme_folder: str,
+    ) -> LayoutProject:
+        proj = LayoutProject(
+            name="HyperSpin",
+            folder_path=layout_folder,
+            is_hyperspin_theme=True,
+            hs_theme_folder=theme_folder,
+            hs_theme_video_path=(spec.theme_video_path if spec else ""),
+            hs_is_zip=bool(spec and spec.is_zip),
+            hs_show_wheel_guide=self.chk_hs_wheel_guide.isChecked(),
+        )
+        if spec is None:
+            return proj
+
+        s_sc = float(spec.size_scale or 1.0)
+        from_legacy_scale = abs(s_sc - 1.0) > 0.01
+
+        # 1. Background
+        if spec.background_path or spec.background_bytes:
+            proj.elements.append(
+                LayoutElement(
+                    id="hs_background",
+                    name="Background",
+                    type="image",
+                    x=0.0,
+                    y=0.0,
+                    w=float(PN_BASE_W),
+                    h=float(PN_BASE_H),
+                    z_index=1,
+                    locked=True,
+                    resource_path=spec.background_path,
+                    hs_tag="background",
+                    native_w=float(PN_BASE_W),
+                    native_h=float(PN_BASE_H),
+                )
+            )
+
+        # 2. Video (<video>) y Marco Video (Video.png)
+        if spec.video is not None:
+            v = spec.video
+            vw = float(v.w if v.w is not None else 800.0)
+            vh = float(v.h if v.h is not None else 600.0)
+            z_vid = 15 if v.below else 90
+            proj.elements.append(
+                LayoutElement(
+                    id="hs_video",
+                    name="Video (<video>)",
+                    type="video",
+                    x=round(v.x - vw / 2.0, 1),
+                    y=round(v.y - vh / 2.0, 1),
+                    w=round(vw, 1),
+                    h=round(vh, 1),
+                    rotation=float(v.r or 0.0),
+                    z_index=z_vid,
+                    media_key="video",
+                    anim_delay=float(v.delay or 0.0),
+                    anim_duration=max(0.05, float(v.time or 0.8)),
+                    hs_tag="video",
+                    hs_start=v.start or "none",
+                    hs_type=v.anim_type or "none",
+                    hs_rest=v.rest or "none",
+                    hs_below=bool(v.below),
+                    hs_overlay_below=bool(v.overlay_below),
+                    hs_forceaspect=v.forceaspect or "none",
+                    hs_explicit_size=True,
+                )
+            )
+
+            if spec.video_overlay_path or spec.video_overlay_bytes:
+                nw, nh = self._measure_hs_asset_size(spec.video_overlay_path, spec.video_overlay_bytes)
+                ow = float(v.overlay_w if v.overlay_w is not None else (nw * s_sc if nw > 0 else vw))
+                oh = float(v.overlay_h if v.overlay_h is not None else (nh * s_sc if nh > 0 else vh))
+                ocx = v.x + float(v.overlay_offset_x or 0.0)
+                ocy = v.y + float(v.overlay_offset_y or 0.0)
+                z_ov = (z_vid - 1) if v.overlay_below else (z_vid + 1)
+                proj.elements.append(
+                    LayoutElement(
+                        id="hs_video_overlay",
+                        name="Video.png (Bezel)",
+                        type="image",
+                        x=round(ocx - ow / 2.0, 1),
+                        y=round(ocy - oh / 2.0, 1),
+                        w=round(ow, 1),
+                        h=round(oh, 1),
+                        rotation=float(v.r or 0.0),
+                        z_index=z_ov,
+                        resource_path=spec.video_overlay_path,
+                        hs_tag="video_overlay",
+                        hs_overlay_below=bool(v.overlay_below),
+                        hs_explicit_size=bool(v.overlay_w is not None or v.overlay_h is not None or from_legacy_scale),
+                        native_w=nw,
+                        native_h=nh,
+                    )
+                )
+
+        # 3. Artworks (artwork1..artworkN)
+        art_keys = sorted(
+            spec.artworks.keys(),
+            key=lambda k: int(k[7:]) if k.startswith("artwork") and k[7:].isdigit() else 999,
+        )
+        for key in art_keys:
+            a = spec.artworks[key]
+            nw, nh = self._measure_hs_asset_size(a.image_path, a.image_bytes)
+            aw = float(a.w if a.w is not None else (nw * s_sc if nw > 0 else 400.0))
+            ah = float(a.h if a.h is not None else (nh * s_sc if nh > 0 else 400.0))
+            num = int(key[7:]) if key[7:].isdigit() else 1
+            proj.elements.append(
+                LayoutElement(
+                    id=f"hs_{key}",
+                    name=f"Artwork {num} (<{key}>)",
+                    type="image",
+                    x=round(a.x - aw / 2.0, 1),
+                    y=round(a.y - ah / 2.0, 1),
+                    w=round(aw, 1),
+                    h=round(ah, 1),
+                    rotation=float(a.r or 0.0),
+                    z_index=20 + num * 10,
+                    resource_path=a.image_path,
+                    anim_delay=float(a.delay or 0.0),
+                    anim_duration=max(0.05, float(a.time or 0.8)),
+                    hs_tag=key,
+                    hs_start=a.start or "none",
+                    hs_type=a.anim_type or "none",
+                    hs_rest=a.rest or "none",
+                    hs_explicit_size=bool(a.w is not None or a.h is not None or from_legacy_scale),
+                    native_w=nw,
+                    native_h=nh,
+                )
+            )
+
+        return proj
+
+    def _build_hyperspin_spec_from_project(self, proj: LayoutProject) -> HyperSpinThemeSpec:
+        spec = HyperSpinThemeSpec(
+            source_path=proj.hs_theme_folder,
+            is_zip=False,
+            base_w=PN_BASE_W,
+            base_h=PN_BASE_H,
+            size_scale=1.0,
+            theme_video_path=proj.hs_theme_video_path,
+        )
+        bg = proj.get_element("hs_background")
+        if bg and bg.visible:
+            spec.background_path = bg.resource_path
+
+        vid = proj.get_element("hs_video")
+        ov = proj.get_element("hs_video_overlay")
+        if ov and ov.visible:
+            spec.video_overlay_path = ov.resource_path
+
+        if vid and vid.visible:
+            vcx = vid.x + vid.w / 2.0
+            vcy = vid.y + vid.h / 2.0
+            ov_off_x = 0.0
+            ov_off_y = 0.0
+            ov_w: float | None = None
+            ov_h: float | None = None
+            ov_below = bool(vid.hs_overlay_below)
+            if ov and ov.visible:
+                ocx = ov.x + ov.w / 2.0
+                ocy = ov.y + ov.h / 2.0
+                ov_off_x = ocx - vcx
+                ov_off_y = ocy - vcy
+                ov_below = bool(ov.hs_overlay_below)
+                if ov.hs_explicit_size:
+                    ov_w = ov.w
+                    ov_h = ov.h
+            spec.video = HyperSpinLayerSpec(
+                tag="video",
+                x=vcx,
+                y=vcy,
+                w=vid.w,
+                h=vid.h,
+                r=vid.rotation,
+                below=bool(vid.hs_below),
+                overlay_below=ov_below,
+                overlay_offset_x=ov_off_x,
+                overlay_offset_y=ov_off_y,
+                overlay_w=ov_w,
+                overlay_h=ov_h,
+                forceaspect=vid.hs_forceaspect or "none",
+                time=max(0.05, float(vid.anim_duration or 0.8)),
+                delay=max(0.0, float(vid.anim_delay or 0.0)),
+                anim_type=vid.hs_type or "none",
+                start=vid.hs_start or "none",
+                rest=vid.hs_rest or "none",
+            )
+
+        for elem in proj.elements:
+            if elem.hs_tag.startswith("artwork") and elem.visible:
+                acx = elem.x + elem.w / 2.0
+                acy = elem.y + elem.h / 2.0
+                spec.artworks[elem.hs_tag] = HyperSpinLayerSpec(
+                    tag=elem.hs_tag,
+                    x=acx,
+                    y=acy,
+                    w=(elem.w if elem.hs_explicit_size else None),
+                    h=(elem.h if elem.hs_explicit_size else None),
+                    r=elem.rotation,
+                    time=max(0.05, float(elem.anim_duration or 0.8)),
+                    delay=max(0.0, float(elem.anim_delay or 0.0)),
+                    anim_type=elem.hs_type or "none",
+                    start=elem.hs_start or "none",
+                    rest=elem.hs_rest or "none",
+                    image_path=elem.resource_path,
+                )
+
+        return spec
+
+    def _refresh_active_hyperspin_theme_ui(self, inst=None):
+        """Carga el Theme.xml del sistema/juego activo en el lienzo, Inspector y Editor XML."""
+        layout_folder = self.cb_layouts.currentData() or ""
+        if inst is None:
+            inst = self.canvas.layout_instance
+        if inst is not None:
+            inst.list_info = self.current_list_row
+
+        spec, theme_folder = self._resolve_current_hs_spec_and_folder()
+        project = self._build_hyperspin_project(layout_folder, spec, theme_folder)
+        self.current_project = project
+
+        item_title = self._active_item_key(self.cb_sample_games.currentData()) or "Default"
+        if spec is not None:
+            src_disp = spec.source_path if spec.is_zip else str(Path(spec.source_path) / "Theme.xml")
+            self.lbl_hs_active_path.setText(src_disp)
+            self.lbl_hs_active_path.setStyleSheet("color: #4ade80; font-family: monospace; font-size: 8.5pt; border: none;")
+            self.btn_hs_create_xml.setVisible(False)
+            xml_text = serialize_hyperspin_xml(self._build_hyperspin_spec_from_project(project))
+        else:
+            self.lbl_hs_active_path.setText(
+                tr("studio.hs.no_theme_for_item", "⚠ No Theme.xml found for '{item}'", item=item_title)
+            )
+            self.lbl_hs_active_path.setStyleSheet("color: #fbbf24; font-family: monospace; font-size: 8.5pt; border: none;")
+            self.btn_hs_create_xml.setVisible(bool(theme_folder))
+            xml_text = '<?xml version="1.0" encoding="UTF-8"?>\n<Theme base_w="1920" base_h="1080">\n</Theme>\n'
+
+        self.code_editor.set_syntax_mode("xml")
+        self.side_tabs.setTabText(1, tr("studio.tabs.xml_editor", "📄  Theme.xml"))
+        self._cached_code = xml_text
+        self._pending_code_sync = False
+        self.code_editor.set_code(xml_text)
+
+        self.canvas.set_project(project)
+        if inst is not None and self.canvas.layout_instance is not inst:
+            self.canvas.set_layout_instance(inst)
+        self.inspector.set_project(project)
+
+        selected_game = self.cb_sample_games.currentData()
+        if selected_game:
+            if self.canvas.layout_instance is not None:
+                self.canvas.layout_instance.list_info = self.current_list_row
+                sync_quiet_studio_instance(self.canvas.layout_instance, self.current_list_games, selected_game)
+            self.canvas.set_sample_game(selected_game)
+
+        self._refresh_timeline_range(reset_pos=True)
+        self.timeline_bar.setVisible(spec is not None)
+        self.canvas.update()
+
+    def _on_hs_wheel_guide_toggled(self, checked: bool):
+        if self.current_project and getattr(self.current_project, "is_hyperspin_theme", False):
+            self.current_project.hs_show_wheel_guide = bool(checked)
+            self.canvas.update()
+
+    def _on_open_custom_hyperspin_folder(self):
+        start_dir = ""
+        if self.current_project and self.current_project.hs_theme_folder and os.path.isdir(self.current_project.hs_theme_folder):
+            start_dir = self.current_project.hs_theme_folder
+        elif self.current_list_row and self.current_list_row.get("bezel_path"):
+            start_dir = str(self.current_list_row.get("bezel_path") or "")
+        else:
+            start_dir = str(get_layouts_root())
+
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            tr("studio.hs.open_folder_dialog_title", "Select HyperSpin Theme Folder"),
+            start_dir,
+        )
+        if not chosen:
+            return
+        self._custom_hs_folder_override = chosen
+        if not (Path(chosen) / "Theme.xml").is_file() and not any(
+            p.name.lower() == "theme.xml" for p in Path(chosen).iterdir() if p.is_file()
+        ):
+            res = QMessageBox.question(
+                self,
+                tr("studio.hs.create_xml_title", "Create Theme.xml"),
+                tr(
+                    "studio.hs.create_xml_prompt",
+                    "No Theme.xml was found in:\n{folder}\n\nDo you want to create a 1920x1080 Theme.xml now?",
+                    folder=chosen,
+                ),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if res == QMessageBox.Yes:
+                create_default_hyperspin_theme(chosen)
+        self._refresh_active_hyperspin_theme_ui()
+
+    def _on_create_hyperspin_theme_for_current(self):
+        _spec, target_folder = self._resolve_current_hs_spec_and_folder()
+        if not target_folder:
+            return
+        create_default_hyperspin_theme(target_folder)
+        self._refresh_active_hyperspin_theme_ui()
+        self.layout_saved.emit("HyperSpin")
+
     def _on_sample_game_changed(self, index: int):
         game = self.cb_sample_games.itemData(index)
         if game:
+            self._custom_hs_folder_override = ""
+            if self._is_hyperspin_mode():
+                self._refresh_active_hyperspin_theme_ui()
+                return
             if self.canvas.layout_instance is not None:
+                self.canvas.layout_instance.list_info = self.current_list_row
                 sync_quiet_studio_instance(self.canvas.layout_instance, self.current_list_games, game)
             self.canvas.set_sample_game(game)
             self.canvas.update()
@@ -714,6 +1239,7 @@ class LayoutStudioWidget(QWidget):
             if layout_cls is None:
                 return None
             inst = layout_cls(name, None)
+            inst.list_info = self.current_list_row
             selected_game = self.cb_sample_games.currentData()
             sync_quiet_studio_instance(inst, self.current_list_games, selected_game)
             return inst
@@ -753,24 +1279,32 @@ class LayoutStudioWidget(QWidget):
         cur_list_id = self.cb_lists.currentData()
         norm_layout = re.sub(r"[^a-z0-9]+", "", layout_name.lower())
 
-        # Si la lista actual ya usa este layout y tiene juegos, mantenerla
+        # Si la lista actual ya usa este layout y tiene juegos (o ítems de menú), mantenerla
         for l in db_lists:
-            if l.get("id") == cur_list_id and (l.get("game_count", 0) or 0) > 0:
+            is_menu = (l.get("list_type") == "menu")
+            has_items = (l.get("game_count", 0) or 0) > 0 or is_menu
+            if l.get("id") == cur_list_id and has_items:
                 if (l.get("layout") or "").strip().lower() == layout_name.strip().lower():
                     return
 
-        # Buscar la mejor lista que use este layout (priorizando las que tienen juegos y flyers si es arcade)
+        # Buscar la mejor lista que use este layout (priorizando las que tienen juegos/sistemas y flyers/themes)
         candidates = []
         for l in db_lists:
+            is_menu = (l.get("list_type") == "menu")
             gcount = int(l.get("game_count", 0) or 0)
-            if gcount <= 0 and (l.get("list_type") != "menu"):
+            if is_menu and self.db:
+                try:
+                    gcount = len(self.db.get_menu_items(l.get("id")))
+                except Exception:
+                    gcount = 1
+            if gcount <= 0 and not is_menu:
                 continue
             l_layout = (l.get("layout") or "").strip()
             l_name = (l.get("name") or "").strip()
             norm_lname = re.sub(r"[^a-z0-9]+", "", l_name.lower())
             if l_layout.lower() == layout_name.strip().lower() or norm_lname == norm_layout:
-                has_flyer = 1 if (l.get("flyer_path") or "").strip() else 0
-                candidates.append((has_flyer, gcount, l.get("id")))
+                has_extra = 1 if ((l.get("flyer_path") or "").strip() or (l.get("bezel_path") or "").strip()) else 0
+                candidates.append((has_extra, gcount, l.get("id")))
 
         if candidates:
             candidates.sort(reverse=True)
@@ -798,13 +1332,30 @@ class LayoutStudioWidget(QWidget):
                 pass
 
         # Instanciar el ThemeLayout real y extraer sus capas directamente desde paintEvent
+        is_hs = (name.strip().lower() == "hyperspin")
+        self.hs_toolbar_frame.setVisible(is_hs)
+        self.btn_skew_mode.setVisible(not is_hs)
+        self.btn_save_as.setEnabled(not is_hs)
+        if is_hs and self.btn_skew_mode.isChecked():
+            self.btn_skew_mode.setChecked(False)
+
         inst = self._instantiate_quiet_theme(name, folder, code_content)
+        if is_hs:
+            self.canvas.set_layout_instance(inst)
+            if hasattr(self.canvas, "set_sample_games_list"):
+                self.canvas.set_sample_games_list(self.current_list_games)
+            self._refresh_active_hyperspin_theme_ui(inst=inst)
+            return
+
+        self.code_editor.set_syntax_mode("python")
+        self.side_tabs.setTabText(1, tr("studio.tabs.code_editor", "💻  Python Code"))
         project = self._parse_or_create_project(name, folder, code_content, inst=inst)
         self.current_project = project
 
         self.canvas.set_project(project)
         self.canvas.set_layout_instance(inst)
         self.inspector.set_project(project)
+        self._refresh_timeline_range(reset_pos=True)
 
         active_code = code_content if code_content else generate_layout_code(project)
         self._cached_code = active_code
@@ -929,21 +1480,17 @@ class LayoutStudioWidget(QWidget):
     def _update_timeline_visibility(self, elem_id: str):
         """
         Muestra u oculta la barra de tiempo de animación.
-        Solo es visible si el elemento seleccionado tiene o admite cinemática (flyer, cart, boxart, logo, avatar, pointer).
+        En HyperSpin permanece visible para previsualizar toda la escena multicapa a 60 FPS.
         """
+        is_hs = bool(self.current_project and getattr(self.current_project, "is_hyperspin_theme", False))
         elem = self.current_project.get_element(elem_id) if (self.current_project and elem_id) else None
-        has_anim = elem.has_animation() if elem else False
+        has_anim = True if (is_hs and bool(self.current_project.elements)) else (elem.has_animation() if elem else False)
 
         if hasattr(self, "timeline_bar"):
             self.timeline_bar.setVisible(has_anim)
             if getattr(self, "_timeline_playing", False):
                 self._toggle_timeline_play()
-            if hasattr(self, "slider_timeline"):
-                self.slider_timeline.blockSignals(True)
-                self.slider_timeline.setValue(0)
-                self.slider_timeline.blockSignals(False)
-            if hasattr(self, "lbl_timeline_time"):
-                self.lbl_timeline_time.setText("0.00s / 5.00s")
+            self._refresh_timeline_range(reset_pos=True)
 
         # Al seleccionar el elemento, mostrarlo en su posición de reposo (listo para mover/redimensionar)
         # La animación solo se aplica cuando el usuario mueve la línea de tiempo o pulsa Play
@@ -981,9 +1528,21 @@ class LayoutStudioWidget(QWidget):
     def _apply_element_to_live_instance(self, elem_id: str):
         if not self.current_project:
             return
+        if getattr(self.current_project, "is_hyperspin_theme", False):
+            self._refresh_timeline_range(reset_pos=False)
+            test_widget = getattr(self, "_test_layout_widget", None)
+            if test_widget is not None and hasattr(test_widget, "set_studio_theme_override"):
+                try:
+                    live_spec = self._build_hyperspin_spec_from_project(self.current_project)
+                    item_key = "*" if self._custom_hs_folder_override else (self._active_item_key(self.cb_sample_games.currentData()) or "*")
+                    test_widget.set_studio_theme_override(live_spec, item_key=item_key)
+                except Exception:
+                    pass
+            self.canvas.update()
+            return
         # Si hay una ventana de Sandbox abierta, actualizar sus overrides en tiempo real
         test_widget = getattr(self, "_test_layout_widget", None)
-        if test_widget is not None:
+        if test_widget is not None and not getattr(test_widget, "SKIP_AUTO_STUDIO_OVERRIDES", False):
             try:
                 update_studio_overrides(test_widget, self.current_project.elements)
                 update_studio_effects(
@@ -1032,10 +1591,21 @@ class LayoutStudioWidget(QWidget):
         self._sync_project_to_code()
 
     def _sync_project_to_code(self):
-        """Actualiza el código Python cuando ocurren cambios visuales."""
+        """Actualiza el código Python o Theme.xml cuando ocurren cambios visuales."""
         if self._is_syncing or not self.current_project:
             return
         self._is_syncing = True
+
+        if getattr(self.current_project, "is_hyperspin_theme", False):
+            new_xml = serialize_hyperspin_xml(self._build_hyperspin_spec_from_project(self.current_project))
+            self._cached_code = new_xml
+            if self.side_tabs.currentIndex() == 1:
+                self.code_editor.set_code(new_xml)
+                self._pending_code_sync = False
+            else:
+                self._pending_code_sync = True
+            self._is_syncing = False
+            return
 
         current_code = self._cached_code or self.code_editor.get_code()
         sh_val = normalize_shader_preset(getattr(self.current_project, "shader_preset", "none"))
@@ -1201,9 +1771,48 @@ class LayoutStudioWidget(QWidget):
         return clean
 
     def _on_code_hot_reloaded(self, code: str):
-        """Aplica los cambios del editor de código al lienzo en caliente."""
+        """Aplica los cambios del editor de código (Python o Theme.xml) al lienzo en caliente."""
         if not self.current_project:
             return
+        if getattr(self.current_project, "is_hyperspin_theme", False):
+            try:
+                theme_folder = self.current_project.hs_theme_folder
+                spec = parse_hyperspin_xml(code, source_path=theme_folder)
+                if theme_folder and os.path.isdir(theme_folder):
+                    disk_spec = load_hyperspin_theme_folder(theme_folder)
+                    if disk_spec is not None:
+                        spec.background_path = disk_spec.background_path
+                        spec.video_overlay_path = disk_spec.video_overlay_path
+                        spec.theme_video_path = disk_spec.theme_video_path
+                    from playnexus.services.hyperspin_theme import _find_file_ci
+                    tpath = Path(theme_folder)
+                    for key in spec.artworks:
+                        spec.artworks[key].image_path = _find_file_ci(
+                            tpath, (key,), (".png", ".jpg", ".jpeg", ".webp", ".swf")
+                        )
+                new_proj = self._build_hyperspin_project(
+                    self.current_project.folder_path,
+                    spec,
+                    theme_folder,
+                )
+                self.current_project = new_proj
+                self._cached_code = code
+                self._pending_code_sync = False
+                self.canvas.set_project(new_proj)
+                self.inspector.set_project(new_proj)
+                selected_game = self.cb_sample_games.currentData()
+                if selected_game:
+                    self.canvas.set_sample_game(selected_game)
+                self._apply_element_to_live_instance("")
+                self._play_full_scene_from_start()
+            except Exception as err:
+                QMessageBox.warning(
+                    self,
+                    tr("studio.msg.syntax_error_title", "Syntax Error"),
+                    str(err),
+                )
+            return
+
         inst = self._instantiate_quiet_theme(
             self.current_project.name,
             self.current_project.folder_path,
@@ -1268,7 +1877,7 @@ class LayoutStudioWidget(QWidget):
         )
 
     def _on_save_layout(self):
-        """Guarda los cambios en theme_layout.py generando previamente una copia de seguridad en /backups."""
+        """Guarda los cambios en theme_layout.py o Theme.xml generando previamente una copia de seguridad en /backups."""
         try:
             if not self.current_project or not self.current_project.folder_path:
                 return
@@ -1276,6 +1885,74 @@ class LayoutStudioWidget(QWidget):
             if getattr(self, "_pending_code_sync", False):
                 self._pending_code_sync = False
                 self.code_editor.set_code(self._cached_code)
+
+            if getattr(self.current_project, "is_hyperspin_theme", False):
+                if not self.code_editor._validate_syntax():
+                    QMessageBox.warning(
+                        self,
+                        tr("studio.msg.syntax_error_title", "Syntax Error"),
+                        tr("studio.hs.xml_syntax_error_save", "Theme.xml contains XML syntax errors. Fix them before saving."),
+                    )
+                    return
+
+                hs_folder_str = self.current_project.hs_theme_folder
+                if not hs_folder_str:
+                    QMessageBox.warning(
+                        self,
+                        tr("studio.msg.save_error_title", "Error Saving Layout"),
+                        tr("studio.hs.no_target_folder", "No target HyperSpin theme folder is active."),
+                    )
+                    return
+
+                target_dir = Path(hs_folder_str)
+                # Si provenía de un .zip, descomprimirlo a su carpeta homónima para edición directa en carpeta
+                if self.current_project.hs_is_zip:
+                    spec_cur, _ = self._resolve_current_hs_spec_and_folder()
+                    if spec_cur and spec_cur.is_zip and os.path.isfile(spec_cur.source_path):
+                        import zipfile
+                        zfile = Path(spec_cur.source_path)
+                        target_dir = zfile.parent / zfile.stem
+                        target_dir.mkdir(parents=True, exist_ok=True)
+                        with zipfile.ZipFile(zfile, "r") as zf:
+                            zf.extractall(target_dir)
+                        self.current_project.hs_theme_folder = str(target_dir)
+                        self.current_project.hs_is_zip = False
+
+                target_dir.mkdir(parents=True, exist_ok=True)
+                existing_xml = next(
+                    (p for p in target_dir.iterdir() if p.is_file() and p.name.lower() == "theme.xml"),
+                    target_dir / "Theme.xml",
+                )
+                backup_path: Path | None = None
+                if existing_xml.is_file():
+                    backup_dir = target_dir / "backups"
+                    backup_dir.mkdir(parents=True, exist_ok=True)
+                    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                    backup_file = backup_dir / f"Theme_backup_{timestamp}.xml"
+                    try:
+                        shutil.copy2(existing_xml, backup_file)
+                        backup_path = backup_file
+                    except Exception as e:
+                        print(f"[LayoutStudio] Error al crear backup XML: {e}")
+
+                xml_code = self.code_editor.get_code()
+                existing_xml.write_text(xml_code, encoding="utf-8")
+                self._cached_code = xml_code
+                clear_hyperspin_theme_cache()
+                self.lbl_hs_active_path.setText(str(existing_xml))
+                self.lbl_hs_active_path.setStyleSheet("color: #4ade80; font-family: monospace; font-size: 8.5pt; border: none;")
+                self.btn_hs_create_xml.setVisible(False)
+                self.layout_saved.emit("HyperSpin")
+
+                msg = tr("studio.hs.saved_body", "✓ HyperSpin Theme '{name}' saved successfully (hot-reloaded).", name=target_dir.name)
+                if backup_path:
+                    msg += "\n\n" + tr(
+                        "studio.msg.saved_backup",
+                        "📁 Backup created at:\nbackups/{filename}",
+                        filename=backup_path.name,
+                    )
+                QMessageBox.information(self, tr("studio.msg.saved_title", "Layout Saved"), msg)
+                return
 
             # Validar sintaxis antes de guardar
             if not self.code_editor._validate_syntax():
@@ -1367,6 +2044,12 @@ class LayoutStudioWidget(QWidget):
     def _on_reset_layout(self):
         """Restablece todos los elementos del layout a su posición, tamaño, forma y visibilidad originales."""
         if not self.current_project or not self.current_project.folder_path:
+            return
+
+        if getattr(self.current_project, "is_hyperspin_theme", False):
+            clear_hyperspin_theme_cache()
+            self._refresh_active_hyperspin_theme_ui()
+            self._apply_element_to_live_instance("")
             return
 
         folder = Path(self.current_project.folder_path)
@@ -1570,17 +2253,23 @@ class LayoutStudioWidget(QWidget):
                 return
 
             # Sincronizar y obtener código limpio para la instancia del Sandbox
+            is_hs = getattr(self.current_project, "is_hyperspin_theme", False)
             self._sync_project_to_code()
             if getattr(self, "_pending_code_sync", False):
                 self._pending_code_sync = False
                 self.code_editor.set_code(self._cached_code)
-            current_code = self._cached_code or self.code_editor.get_code()
-            clean_sandbox_code = re.sub(
-                r"\n*# --- PLAYNEXUS STUDIO OVERRIDES START ---.*?# --- PLAYNEXUS STUDIO OVERRIDES END ---\n?",
-                "\n",
-                current_code,
-                flags=re.DOTALL,
-            )
+
+            if is_hs:
+                py_path = folder / "theme_layout.py"
+                clean_sandbox_code = py_path.read_text(encoding="utf-8") if py_path.is_file() else ""
+            else:
+                current_code = self._cached_code or self.code_editor.get_code()
+                clean_sandbox_code = re.sub(
+                    r"\n*# --- PLAYNEXUS STUDIO OVERRIDES START ---.*?# --- PLAYNEXUS STUDIO OVERRIDES END ---\n?",
+                    "\n",
+                    current_code,
+                    flags=re.DOTALL,
+                )
 
             # Compilación instantánea en memoria RAM sin escritura a disco (evita bloqueos de I/O y antivirus)
             code_obj = compile(clean_sandbox_code, f"<sandbox_{self.current_project.name}>", "exec")
@@ -1605,13 +2294,19 @@ class LayoutStudioWidget(QWidget):
             container_layout.setSpacing(0)
 
             layout_widget = layout_cls(self.current_project.name, container)
-            install_studio_overrides(
-                layout_widget,
-                self.current_project.elements,
-                shader_preset=self.current_project.shader_preset,
-                shader_target=self.current_project.shader_target,
-                particle_preset=self.current_project.particle_preset,
-            )
+            layout_widget.list_info = self.current_list_row
+            if not getattr(layout_widget, "SKIP_AUTO_STUDIO_OVERRIDES", False):
+                install_studio_overrides(
+                    layout_widget,
+                    self.current_project.elements,
+                    shader_preset=self.current_project.shader_preset,
+                    shader_target=self.current_project.shader_target,
+                    particle_preset=self.current_project.particle_preset,
+                )
+            elif is_hs and hasattr(layout_widget, "set_studio_theme_override"):
+                live_spec = self._build_hyperspin_spec_from_project(self.current_project)
+                item_key = "*" if self._custom_hs_folder_override else (self._active_item_key(self.cb_sample_games.currentData()) or "*")
+                layout_widget._studio_theme_overrides[item_key.strip().lower()] = live_spec
             self._test_layout_widget = layout_widget
             container_layout.addWidget(layout_widget, 1)
 

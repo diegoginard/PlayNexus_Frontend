@@ -1,8 +1,8 @@
-<Theme>
-    <video w="499"
-           h="374"
-           x="310"
-           y="398"
+<Theme base_w="1920" base_h="1080">
+    <video w="702"
+           h="526"
+           x="581"
+           y="560"
            r="-7"
            below="no"
            forceaspect="none"
@@ -17,8 +17,8 @@
            bshape="round"
            type="fade"
            start="none"/>
-    <artwork1 x="120" y="88" time="1" delay ="0.5" type="bounce" start="left" rest="pulse fast"/>
-    <artwork2 x="461" y="91" time="1" delay ="0.5" type="bounce" start="right" rest="squeeze"/>
-    <artwork3 x="301" y="682" time="1" delay ="1" type="none" start="bottom" rest="none"/>
-    <artwork4 x="731" y="429" time="1.5" delay ="1.5" type="none" start="right" rest="none"/>
+    <artwork1 x="225" y="124" w="197" h="194" time="1" delay="0.5" type="bounce" start="left" rest="pulse fast"/>
+    <artwork2 x="864" y="128" w="638" h="169" time="1" delay="0.5" type="bounce" start="right" rest="squeeze"/>
+    <artwork3 x="564" y="959" w="262" h="177" time="1" delay="1" type="none" start="bottom" rest="none"/>
+    <artwork4 x="1502" y="603" w="837" h="960" time="1.5" delay="1.5" type="none" start="right" rest="none"/>
 </Theme>

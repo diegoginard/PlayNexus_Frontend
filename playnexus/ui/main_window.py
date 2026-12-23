@@ -2423,8 +2423,12 @@ class MainWindow(QMainWindow):
             else:
                 self.refresh_games()
             cur = self.layout_stack.currentWidget() if hasattr(self, "layout_stack") else None
+            if cur and hasattr(cur, "_hs_theme_idx"):
+                cur._hs_theme_idx = -1
             if cur and hasattr(cur, "resume_media") and callable(cur.resume_media):
                 cur.resume_media()
+                if hasattr(cur, "_hs_theme_idx") and hasattr(cur, "_update_current_selection"):
+                    cur._update_current_selection()
             elif cur and hasattr(cur, "_update_current_selection") and callable(cur._update_current_selection):
                 cur._update_current_selection()
             if self.current_game_id:
@@ -2505,7 +2509,9 @@ class MainWindow(QMainWindow):
         """Invalida la caché del layout y lo recarga de forma segura y sin bloquear la interfaz."""
         try:
             from playnexus.ui.layouts.theme_layout import _THEME_CLASS_CACHE
+            from playnexus.services.hyperspin_theme import clear_hyperspin_theme_cache
             _THEME_CLASS_CACHE.clear()
+            clear_hyperspin_theme_cache()
 
             # Si el usuario NO está en la pestaña 0 (Listas de Juegos), no tocar widgets ni hilos en segundo plano;
             # simplemente marcar como pendiente para que se recargue limpiamente cuando regrese a dicha pestaña.
@@ -2529,7 +2535,9 @@ class MainWindow(QMainWindow):
             for k in matching_keys:
                 inst = self.active_layouts.get(k)
                 if inst and target_mtime is not None and getattr(inst, "_loaded_mtime", 0.0) == target_mtime:
-                    # Ya está actualizada con la versión guardada en disco
+                    # Si el .py no cambió pero se editó un Theme.xml de HyperSpin, recargar el theme en caliente
+                    if hasattr(inst, "reload_hyperspin_theme") and callable(inst.reload_hyperspin_theme):
+                        inst.reload_hyperspin_theme()
                     continue
 
                 old_inst = self.active_layouts.pop(k, None)

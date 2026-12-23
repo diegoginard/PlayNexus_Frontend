@@ -1,8 +1,11 @@
 """Pestaña principal de PlayNexus Art Studio.
 
 Organizada en 2 pestañas independientes:
-1. Crear Template: diseño de zonas, pila de capas estilo Photoshop y guardado (.pnart).
-2. Generar Media: selección de template guardado, carga/reencuadre de imagen y exportación 1x1 o en lote.
+1. Crear Template: diseño visual profesional de zonas (vectores N-vértices 3D, discos),
+   stickers/overlays ilimitados, texto artístico/dinámico, varita mágica, caja de transformación,
+   guías magnéticas, estilos de capa (sombra, trazo, resplandor), ajustes de color/blur y guardado (.pnart).
+2. Generar Media: selección de template guardado, reencuadre interactivo, conexión directa
+   Multi-Zona con Listas de PlayNexus o carpetas sueltas y exportación individual o masiva.
 """
 
 from __future__ import annotations
@@ -11,13 +14,15 @@ import os
 import shutil
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
-from PySide6.QtCore import QSize, Qt, QThread, Signal
-from PySide6.QtGui import QImageReader
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QFontDatabase, QImageReader
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -28,6 +33,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -36,6 +42,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTabWidget,
@@ -45,19 +52,114 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from playnexus.i18n import tr
 from playnexus.services.art_studio import (
-    ArtSlot,
-    ArtTemplate,
+    CANVAS_PRESETS,
     VALID_BLEND_MODES,
     VALID_FIT_MODES,
+    ArtSlot,
+    ArtTemplate,
     batch_render_template,
+    load_custom_font_family,
     render_template,
     shape_display_name,
 )
+from playnexus.services.library import discover_dynamic_columns_from_games, enrich_game_dict
+from playnexus.services.media import IMAGE_EXTS, clear_media_cache, find_media_file, resolve_game_media
 from playnexus.ui.art_studio.canvas import ArtStudioCanvas
 
 
 _TEMPLATES_DIR = Path("art_studio_templates")
+
+_MEDIA_BINDING_KEYS: tuple[tuple[str, str, str], ...] = (
+    ("", "art_studio.bind.manual", "Auto / Manual"),
+    ("boxart", "art_studio.bind.boxart", "Boxart / Cover (boxart)"),
+    ("snap", "art_studio.bind.snap", "Gameplay Snap (snap)"),
+    ("titles", "art_studio.bind.titles", "Title Screen (titles)"),
+    ("flyer", "art_studio.bind.flyer", "Arcade Flyer (flyer)"),
+    ("wheel", "art_studio.bind.wheel", "Wheel Logo (wheel)"),
+    ("cartart", "art_studio.bind.cartart", "Cartridge / Disc (cartart)"),
+    ("marquee", "art_studio.bind.marquee", "Marquee (marquee)"),
+    ("cabinet", "art_studio.bind.cabinet", "Cabinet (cabinet)"),
+)
+
+
+def _color_btn_style(hex_color: str) -> str:
+    col = hex_color if (hex_color and QColor(hex_color).isValid()) else "#1e293b"
+    qcol = QColor(col)
+    lum = 0.299 * qcol.red() + 0.587 * qcol.green() + 0.114 * qcol.blue()
+    fg = "#0f172a" if lum > 145 else "#f8fafc"
+    return (
+        f"QPushButton {{ background-color: {col}; color: {fg}; font-weight: bold; "
+        f"border: 1px solid #475569; border-radius: 4px; padding: 3px 8px; }} "
+        f"QPushButton:disabled {{ background-color: #1e293b; color: #64748b; border: 1px solid #334155; }}"
+    )
+
+
+class _FlowLayout(QLayout):
+    """Layout envolvente automático: acomoda botones en múltiples filas cuando el panel es angosto."""
+
+    def __init__(self, parent: Optional[QWidget] = None, margin: int = 0, h_spacing: int = 4, v_spacing: int = 4):
+        super().__init__(parent)
+        self._items: list[Any] = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):  # noqa: N802
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        sz = QSize(0, 0)
+        for item in self._items:
+            sz = sz.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        return sz + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        left, top, right, bottom = self.getContentsMargins()
+        eff = rect.adjusted(left, top, -right, -bottom)
+        x = eff.x()
+        y = eff.y()
+        line_h = 0
+        for item in self._items:
+            w_hint = item.sizeHint()
+            next_x = x + w_hint.width() + self._h_space
+            if next_x - self._h_space > eff.right() and line_h > 0:
+                x = eff.x()
+                y += line_h + self._v_space
+                next_x = x + w_hint.width() + self._h_space
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), w_hint))
+            x = next_x
+            line_h = max(line_h, w_hint.height())
+        return y + line_h - rect.y() + bottom
 
 
 class _TemplateTreeWidget(QTreeWidget):
@@ -108,10 +210,11 @@ class _BatchWorker(QThread):
     def __init__(
         self,
         template: ArtTemplate,
-        items: list[tuple[str, str]],
+        items: list[Any],
         slot_id: str,
         output_dir: str,
         output_ext: str = ".png",
+        supersample: int = 2,
     ):
         super().__init__()
         self.template = template
@@ -119,6 +222,7 @@ class _BatchWorker(QThread):
         self.slot_id = slot_id
         self.output_dir = output_dir
         self.output_ext = output_ext
+        self.supersample = supersample
         self.cancel_event = threading.Event()
 
     def run(self) -> None:
@@ -128,7 +232,7 @@ class _BatchWorker(QThread):
             slot_id=self.slot_id,
             output_dir=self.output_dir,
             output_ext=self.output_ext,
-            supersample=2,
+            supersample=self.supersample,
             progress_cb=lambda idx, total, stem: self.progress.emit(idx, total, stem),
             cancel_event=self.cancel_event,
         )
@@ -136,7 +240,7 @@ class _BatchWorker(QThread):
 
 
 class ArtStudioWidget(QWidget):
-    """Interfaz completa de PlayNexus Art Studio con 2 pestañas."""
+    """Interfaz completa de PlayNexus Art Studio con herramientas profesionales de diseño y generación."""
 
     def __init__(self, db=None, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -146,6 +250,12 @@ class ArtStudioWidget(QWidget):
         self._batch_worker: Optional[_BatchWorker] = None
         self._current_pnart_path: Optional[Path] = None
 
+        # Estado de Generar Media con Listas de PlayNexus
+        self._gen_list_row: Optional[dict[str, Any]] = None
+        self._gen_list_games: list[dict[str, Any]] = []
+        self._gen_zone_combos: dict[str, QComboBox] = {}
+        self._gen_zone_custom_dirs: dict[str, str] = {}
+
         self._build_ui()
         self.canvas.set_template(ArtTemplate(name="", slots=[]))
         self.refresh_templates_list()
@@ -153,6 +263,7 @@ class ArtStudioWidget(QWidget):
         self.tpl_list.clearSelection()
         self.tpl_list.setCurrentItem(None)
         self.tpl_list.blockSignals(False)
+        self._refresh_playnexus_lists()
         self._sync_ui_from_template()
         self._set_template_editable(False)
 
@@ -162,12 +273,23 @@ class ArtStudioWidget(QWidget):
         root.setSpacing(6)
 
         self.studio_tabs = QTabWidget(self)
+        self.studio_tabs.currentChanged.connect(self._on_main_studio_tab_changed)
         root.addWidget(self.studio_tabs, 1)
 
-        self.studio_tabs.addTab(self._build_create_tab(), "🛠️ Crear Template")
-        self.studio_tabs.addTab(self._build_generate_tab(), "🎨 Generar Media")
+        self.studio_tabs.addTab(
+            self._build_create_tab(),
+            tr("art_studio.tab.create", "🛠️ Create Template"),
+        )
+        self.studio_tabs.addTab(
+            self._build_generate_tab(),
+            tr("art_studio.tab.generate", "🎨 Generate Media"),
+        )
 
         self._sync_ui_from_template()
+
+    def _on_main_studio_tab_changed(self, idx: int) -> None:
+        if idx == 1:
+            self._refresh_playnexus_lists()
 
     # ------------------------------------------------------------------
     # Pestaña 1: Crear Template
@@ -178,22 +300,30 @@ class ArtStudioWidget(QWidget):
         lay.setContentsMargins(4, 4, 4, 4)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, tab)
+        splitter.setChildrenCollapsible(False)
         lay.addWidget(splitter)
 
-        # Izquierda: Templates + Agregar Zona
+        # ---------------- IZQUIERDA: Árbol de Templates + Agregar Capa ----------------
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        left_scroll.setMinimumWidth(205)
+        left_scroll.setMaximumWidth(290)
+
         left = QWidget()
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(4, 4, 4, 4)
         left_lay.setSpacing(6)
 
         hdr_tpl = QHBoxLayout()
-        hdr_tpl.addWidget(QLabel("<b>Templates</b>"), 1)
+        hdr_tpl.addWidget(QLabel(f"<b>{tr('art_studio.templates_hdr', 'Templates')}</b>"), 1)
         btn_new_folder = QPushButton("📁+")
         btn_new_folder.setFixedSize(32, 26)
         btn_new_folder.setStyleSheet("padding: 0px;")
-        btn_new_folder.setToolTip("Nueva Carpeta")
+        btn_new_folder.setToolTip(tr("art_studio.new_folder_tip", "New Folder"))
         btn_new_folder.clicked.connect(self._on_new_folder)
-        btn_new_tpl = QPushButton("+ Nuevo")
+        btn_new_tpl = QPushButton(tr("art_studio.btn_new", "+ New"))
         btn_new_tpl.clicked.connect(self._on_new_template)
         hdr_tpl.addWidget(btn_new_folder)
         hdr_tpl.addWidget(btn_new_tpl)
@@ -208,60 +338,171 @@ class ArtStudioWidget(QWidget):
         self.tpl_list.customContextMenuRequested.connect(self._on_tpl_context_menu)
         left_lay.addWidget(self.tpl_list, 1)
 
-        row_tpl = QHBoxLayout()
-        self.btn_edit_tpl = QPushButton("✏️ Editar")
+        grid_tpl_btns = QGridLayout()
+        grid_tpl_btns.setSpacing(4)
+        self.btn_edit_tpl = QPushButton(tr("art_studio.btn_edit", "✏️ Edit"))
         self.btn_edit_tpl.clicked.connect(self._on_edit_selected_template)
-        self.btn_save_tpl = QPushButton("💾 Guardar")
+        self.btn_save_tpl = QPushButton(tr("art_studio.btn_save", "💾 Save"))
         self.btn_save_tpl.clicked.connect(self._on_save_template)
-        self.btn_del_tpl = QPushButton("🗑 Eliminar")
+        self.btn_dup_tpl = QPushButton(tr("art_studio.btn_duplicate", "⧉ Duplicate"))
+        self.btn_dup_tpl.clicked.connect(self._on_duplicate_template)
+        self.btn_del_tpl = QPushButton(tr("art_studio.btn_delete", "🗑 Delete"))
         self.btn_del_tpl.clicked.connect(self._on_delete_template)
-        row_tpl.addWidget(self.btn_edit_tpl)
-        row_tpl.addWidget(self.btn_save_tpl)
-        row_tpl.addWidget(self.btn_del_tpl)
-        left_lay.addLayout(row_tpl)
+        grid_tpl_btns.addWidget(self.btn_edit_tpl, 0, 0)
+        grid_tpl_btns.addWidget(self.btn_save_tpl, 0, 1)
+        grid_tpl_btns.addWidget(self.btn_dup_tpl, 1, 0)
+        grid_tpl_btns.addWidget(self.btn_del_tpl, 1, 1)
+        left_lay.addLayout(grid_tpl_btns)
 
-        self.btn_import_tpl = QPushButton("🖼️ Importar Imagen de Template...")
+        self.btn_import_tpl = QPushButton(tr("art_studio.btn_import_base", "🖼️ Import Template PNG..."))
         self.btn_import_tpl.clicked.connect(self._on_import_template_png)
         left_lay.addWidget(self.btn_import_tpl)
 
-        self.grp_add = QGroupBox("Agregar Zona")
-        add_lay = QVBoxLayout(self.grp_add)
-        btn_add_vec = QPushButton("+ Vector")
+        self.grp_add = QGroupBox(tr("art_studio.grp_add_layer", "Add Zone / Layer"))
+        add_grid = QGridLayout(self.grp_add)
+        add_grid.setSpacing(4)
+
+        btn_add_vec = QPushButton(tr("art_studio.add_vector", "+ Vector / 3D"))
         btn_add_vec.setToolTip(
-            "Agrega una forma vectorial (4 esquinas por defecto; podés elegir la cantidad de esquinas y su redondeo)"
+            tr("art_studio.add_vector_tip", "Add deformable polygon zone (3D perspective on 4 corners + corner rounding)")
         )
         btn_add_vec.clicked.connect(lambda: self._add_slot("vector"))
-        btn_add_disc = QPushButton("+ Disco / CD")
-        btn_add_disc.clicked.connect(lambda: self._add_slot("disc"))
-        add_lay.addWidget(btn_add_vec)
-        add_lay.addWidget(btn_add_disc)
-        left_lay.addWidget(self.grp_add)
 
-        # Centro: Toolbar limpia + Canvas de edición
+        btn_add_disc = QPushButton(tr("art_studio.add_disc", "+ Disc / CD"))
+        btn_add_disc.setToolTip(tr("art_studio.add_disc_tip", "Add circular disc zone with adjustable center hole"))
+        btn_add_disc.clicked.connect(lambda: self._add_slot("disc"))
+
+        btn_add_sticker = QPushButton(tr("art_studio.add_sticker", "+ Image / Overlay"))
+        btn_add_sticker.setToolTip(
+            tr("art_studio.add_sticker_tip", "Add static PNG/WebP overlay (plastic glare, shadow, console logo, sticker)")
+        )
+        btn_add_sticker.clicked.connect(lambda: self._add_slot("sticker"))
+
+        btn_add_text = QPushButton(tr("art_studio.add_text", "+ Text / Title"))
+        btn_add_text.setToolTip(
+            tr("art_studio.add_text_tip", "Add artistic or dynamic metadata text ({title}, {year}, etc.) with 3D warp")
+        )
+        btn_add_text.clicked.connect(lambda: self._add_slot("text"))
+
+        for _b in (self.btn_import_tpl, btn_add_vec, btn_add_disc, btn_add_sticker, btn_add_text):
+            _b.setStyleSheet("padding: 4px 6px;")
+
+        add_grid.addWidget(btn_add_vec, 0, 0)
+        add_grid.addWidget(btn_add_disc, 0, 1)
+        add_grid.addWidget(btn_add_sticker, 1, 0)
+        add_grid.addWidget(btn_add_text, 1, 1)
+        left_lay.addWidget(self.grp_add)
+        left_scroll.setWidget(left)
+
+        # ---------------- CENTRO: Barras de Herramientas Responsivas + Lienzo ----------------
         center = QWidget()
+        center.setMinimumWidth(260)
         center_lay = QVBoxLayout(center)
         center_lay.setContentsMargins(0, 0, 0, 0)
-        center_lay.setSpacing(6)
+        center_lay.setSpacing(4)
 
-        tb = QHBoxLayout()
-        btn_z_out = QPushButton("Zoom -")
-        btn_z_out.clicked.connect(lambda: self.canvas.set_zoom(self.canvas._zoom / 1.2))
-        btn_fit = QPushButton("Ajustar")
-        btn_fit.clicked.connect(lambda: self.canvas.fit_to_view())
-        btn_z_in = QPushButton("Zoom +")
-        btn_z_in.clicked.connect(lambda: self.canvas.set_zoom(self.canvas._zoom * 1.2))
-        self.chk_guides = QCheckBox("Ver Guías")
+        # Fila 1 (FlowLayout): Modos de herramienta, Imantar, Guías, Zoom, Undo/Redo
+        tb1 = _FlowLayout(margin=2, h_spacing=5, v_spacing=4)
+
+        self.tool_btn_group = QButtonGroup(self)
+        self.tool_btn_group.setExclusive(True)
+
+        _tool_style = (
+            "QPushButton { padding: 4px 8px; border-radius: 4px; font-weight: bold; } "
+            "QPushButton:checked { background-color: #0284c7; color: #ffffff; border: 1px solid #38bdf8; } "
+            "QPushButton:disabled { background-color: #1e293b; color: #64748b; border: 1px solid #334155; }"
+        )
+
+        self.btn_tool_vertex = QPushButton(tr("art_studio.tool.vertex", "❖ Vertices / 3D"))
+        self.btn_tool_vertex.setCheckable(True)
+        self.btn_tool_vertex.setChecked(True)
+        self.btn_tool_vertex.setStyleSheet(_tool_style)
+        self.btn_tool_vertex.setToolTip(
+            tr("art_studio.tool.vertex_tip", "Edit individual corners (Shift: 0°/45°/90°, Double-click edge: add, Right-click: remove)")
+        )
+        self.btn_tool_vertex.clicked.connect(lambda: self.canvas.set_tool_mode("vertex"))
+
+        self.btn_tool_bbox = QPushButton(tr("art_studio.tool.bbox", "🔲 Scale / Rotate"))
+        self.btn_tool_bbox.setCheckable(True)
+        self.btn_tool_bbox.setStyleSheet(_tool_style)
+        self.btn_tool_bbox.setToolTip(
+            tr("art_studio.tool.bbox_tip", "Transform box with 8 resize handles (Shift: lock aspect) and top rotation handle")
+        )
+        self.btn_tool_bbox.clicked.connect(lambda: self.canvas.set_tool_mode("bbox"))
+
+        self.btn_tool_pan_inner = QPushButton(tr("art_studio.tool.pan_inner", "✋ Frame Inner"))
+        self.btn_tool_pan_inner.setCheckable(True)
+        self.btn_tool_pan_inner.setStyleSheet(_tool_style)
+        self.btn_tool_pan_inner.setToolTip(
+            tr("art_studio.tool.pan_inner_tip", "Pan image inside the zone mask (also available anytime via Alt + Drag)")
+        )
+        self.btn_tool_pan_inner.clicked.connect(lambda: self.canvas.set_tool_mode("pan_inner"))
+
+        self.btn_tool_wand = QPushButton(tr("art_studio.tool.wand", "🪄 Magic Wand"))
+        self.btn_tool_wand.setCheckable(True)
+        self.btn_tool_wand.setStyleSheet(_tool_style)
+        self.btn_tool_wand.setToolTip(
+            tr("art_studio.tool.wand_tip", "Click inside a transparent or solid-color window of the template PNG to auto-fit 4 corners")
+        )
+        self.btn_tool_wand.clicked.connect(lambda: self.canvas.set_tool_mode("magic_wand"))
+
+        for idx_t, b_t in enumerate((self.btn_tool_vertex, self.btn_tool_bbox, self.btn_tool_pan_inner, self.btn_tool_wand)):
+            self.tool_btn_group.addButton(b_t, idx_t)
+            tb1.addWidget(b_t)
+
+        self.chk_snap = QCheckBox(tr("art_studio.chk_snap", "🧲 Snap"))
+        self.chk_snap.setChecked(True)
+        self.chk_snap.setToolTip(tr("art_studio.chk_snap_tip", "Magnetic alignment to canvas center, borders, and other corners (hold Ctrl to bypass)"))
+        self.chk_snap.toggled.connect(self._on_toggle_snap)
+        tb1.addWidget(self.chk_snap)
+
+        self.chk_guides = QCheckBox(tr("art_studio.chk_guides", "👁 Guides"))
         self.chk_guides.setChecked(True)
         self.chk_guides.toggled.connect(self._on_toggle_guides)
-        self.btn_undo = QPushButton("Deshacer")
+        tb1.addWidget(self.chk_guides)
+
+        btn_z_out = QPushButton("−")
+        btn_z_out.setFixedWidth(28)
+        btn_z_out.setToolTip(tr("art_studio.zoom_out", "Zoom Out"))
+        btn_z_out.clicked.connect(lambda: self.canvas.set_zoom(self.canvas._zoom / 1.2))
+        btn_fit = QPushButton(tr("art_studio.btn_fit", "Fit"))
+        btn_fit.clicked.connect(lambda: self.canvas.fit_to_view())
+        btn_z_in = QPushButton("+")
+        btn_z_in.setFixedWidth(28)
+        btn_z_in.setToolTip(tr("art_studio.zoom_in", "Zoom In"))
+        btn_z_in.clicked.connect(lambda: self.canvas.set_zoom(self.canvas._zoom * 1.2))
+
+        self.btn_undo = QPushButton(tr("art_studio.btn_undo", "↶ Undo"))
         self.btn_undo.clicked.connect(self._on_undo)
-        self.btn_redo = QPushButton("Rehacer")
+        self.btn_redo = QPushButton(tr("art_studio.btn_redo", "↷ Redo"))
         self.btn_redo.clicked.connect(self._on_redo)
 
-        for w in (btn_z_out, btn_fit, btn_z_in, self.chk_guides, self.btn_undo, self.btn_redo):
-            tb.addWidget(w)
-        tb.addStretch(1)
-        center_lay.addLayout(tb)
+        for w in (btn_z_out, btn_fit, btn_z_in, self.btn_undo, self.btn_redo):
+            tb1.addWidget(w)
+        center_lay.addLayout(tb1)
+
+        # Fila 2 (FlowLayout): Alineación Rápida y Espejado
+        self.align_bar_widget = QWidget()
+        tb2 = _FlowLayout(self.align_bar_widget, margin=0, h_spacing=4, v_spacing=4)
+
+        btn_al_ch = QPushButton(tr("art_studio.align.center_h", "⬌ Center H"))
+        btn_al_ch.clicked.connect(lambda: self._on_quick_align("center_h"))
+        btn_al_cv = QPushButton(tr("art_studio.align.center_v", "⬍ Center V"))
+        btn_al_cv.clicked.connect(lambda: self._on_quick_align("center_v"))
+        btn_al_fit = QPushButton(tr("art_studio.align.fit_canvas", "⛶ Fit Canvas"))
+        btn_al_fit.clicked.connect(lambda: self._on_quick_align("fit_canvas"))
+        btn_al_sq = QPushButton(tr("art_studio.align.square", "▭ Square Rect"))
+        btn_al_sq.clicked.connect(lambda: self._on_quick_align("square_rect"))
+        btn_flip_h = QPushButton(tr("art_studio.align.flip_h", "⇆ Flip H"))
+        btn_flip_h.clicked.connect(lambda: self._on_quick_flip(True))
+        btn_flip_v = QPushButton(tr("art_studio.align.flip_v", "⇅ Flip V"))
+        btn_flip_v.clicked.connect(lambda: self._on_quick_flip(False))
+
+        for b_a in (btn_al_ch, btn_al_cv, btn_al_fit, btn_al_sq, btn_flip_h, btn_flip_v):
+            b_a.setStyleSheet("padding: 3px 7px; font-size: 11px;")
+            tb2.addWidget(b_a)
+
+        center_lay.addWidget(self.align_bar_widget)
 
         self.canvas = ArtStudioCanvas()
         self.canvas.edit_mode = True
@@ -270,55 +511,158 @@ class ArtStudioWidget(QWidget):
         self.canvas.corners_selected.connect(self._on_canvas_corners_selected)
         self.canvas.image_dropped_on_slot.connect(self._on_image_dropped_on_slot)
         self.canvas.template_image_dropped.connect(self._load_template_image)
+        self.canvas.history_changed.connect(self._on_canvas_history_changed)
+        self.canvas.tool_mode_changed.connect(self._on_canvas_tool_mode_changed)
+        self.canvas.magic_wand_result.connect(self._on_magic_wand_result)
         center_lay.addWidget(self.canvas, 1)
 
-        # Derecha: Propiedades + Capas estilo Photoshop (dentro de QScrollArea para no apiñar controles)
+        self.lbl_canvas_status = QLabel(
+            tr("art_studio.status_hint", "Arrows: 1px (Shift: 10px) · Alt+Drag: inner pan · Space+Drag: pan view")
+        )
+        self.lbl_canvas_status.setStyleSheet("color: #94a3b8; font-size: 11px; padding: 2px 4px;")
+        self.lbl_canvas_status.setWordWrap(True)
+        self.lbl_canvas_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        center_lay.addWidget(self.lbl_canvas_status)
+
+        # ---------------- DERECHA: Inspector Organizado ----------------
         right_scroll = QScrollArea()
         right_scroll.setWidgetResizable(True)
         right_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        right_scroll.setMinimumWidth(300)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        right_scroll.setMinimumWidth(315)
 
         right = QWidget()
         right_lay = QVBoxLayout(right)
         right_lay.setContentsMargins(4, 4, 8, 8)
         right_lay.setSpacing(8)
 
-        self.grp_tpl = QGroupBox("Template")
+        # 1. Lienzo y Template Base
+        self.grp_tpl = QGroupBox(tr("art_studio.grp_canvas_tpl", "Canvas & Base Template"))
         form_tpl = QFormLayout(self.grp_tpl)
+        form_tpl.setSpacing(5)
+
         self.ed_tpl_name = QLineEdit()
         self.ed_tpl_name.editingFinished.connect(self._apply_tpl_props)
+        form_tpl.addRow(tr("art_studio.lbl_name", "Name:"), self.ed_tpl_name)
+
+        self.cb_canvas_preset = QComboBox()
+        self.cb_canvas_preset.addItem(tr("art_studio.preset.custom", "Custom Resolution"), "")
+        preset_labels = {
+            "cd_disc": tr("art_studio.preset.cd_disc", "CD / Disc (1000 × 1000)"),
+            "box3d_v": tr("art_studio.preset.box3d_v", "3D Box Vertical (900 × 1260)"),
+            "box3d_h": tr("art_studio.preset.box3d_h", "3D Box Horizontal (1260 × 900)"),
+            "cartridge": tr("art_studio.preset.cartridge", "Cartridge (800 × 900)"),
+            "wheel_logo": tr("art_studio.preset.wheel_logo", "Wheel Logo (800 × 350)"),
+            "bezel_fhd": tr("art_studio.preset.bezel_fhd", "Full HD Bezel (1920 × 1080)"),
+            "flyer_poster": tr("art_studio.preset.flyer_poster", "Flyer / Poster (1080 × 1520)"),
+        }
+        for pkey, pw, ph in CANVAS_PRESETS:
+            self.cb_canvas_preset.addItem(preset_labels.get(pkey, f"{pw} × {ph}"), (pw, ph))
+        self.cb_canvas_preset.currentIndexChanged.connect(self._on_canvas_preset_chosen)
+        form_tpl.addRow(tr("art_studio.lbl_preset", "Preset:"), self.cb_canvas_preset)
+
+        row_res = QHBoxLayout()
+        self.sp_canvas_w = QSpinBox()
+        self.sp_canvas_w.setRange(32, 8192)
+        self.sp_canvas_w.setSingleStep(10)
+        self.sp_canvas_w.setSuffix(" px")
+        self.sp_canvas_w.editingFinished.connect(self._on_canvas_size_edited)
+        self.sp_canvas_h = QSpinBox()
+        self.sp_canvas_h.setRange(32, 8192)
+        self.sp_canvas_h.setSingleStep(10)
+        self.sp_canvas_h.setSuffix(" px")
+        self.sp_canvas_h.editingFinished.connect(self._on_canvas_size_edited)
+        row_res.addWidget(self.sp_canvas_w, 1)
+        row_res.addWidget(QLabel("×"))
+        row_res.addWidget(self.sp_canvas_h, 1)
+        form_tpl.addRow(tr("art_studio.lbl_size", "Size:"), row_res)
+
+        row_bg = QHBoxLayout()
+        self.btn_bg_color = QPushButton(tr("art_studio.bg_transparent", "Transparent"))
+        self.btn_bg_color.clicked.connect(self._on_pick_canvas_bg_color)
+        self.btn_bg_clear = QPushButton("✕")
+        self.btn_bg_clear.setFixedWidth(28)
+        self.btn_bg_clear.setToolTip(tr("art_studio.bg_clear_tip", "Restore transparent background"))
+        self.btn_bg_clear.clicked.connect(self._on_clear_canvas_bg_color)
+        row_bg.addWidget(self.btn_bg_color, 1)
+        row_bg.addWidget(self.btn_bg_clear)
+        form_tpl.addRow(tr("art_studio.lbl_bg", "Background:"), row_bg)
+
+        self.chk_auto_trim = QCheckBox(tr("art_studio.chk_auto_trim", "✂️ Auto-Trim transparent margins on export"))
+        self.chk_auto_trim.toggled.connect(self._apply_tpl_props)
+        form_tpl.addRow("", self.chk_auto_trim)
+
+        row_tpl_fx = QHBoxLayout()
         self.cb_tpl_blend = QComboBox()
         self.cb_tpl_blend.addItems(list(VALID_BLEND_MODES))
         self.cb_tpl_blend.currentTextChanged.connect(self._apply_tpl_props)
-        form_tpl.addRow("Nombre:", self.ed_tpl_name)
-        form_tpl.addRow("Fusión:", self.cb_tpl_blend)
+        self.sp_tpl_opacity = QDoubleSpinBox()
+        self.sp_tpl_opacity.setRange(0.0, 1.0)
+        self.sp_tpl_opacity.setSingleStep(0.05)
+        self.sp_tpl_opacity.setValue(1.0)
+        self.sp_tpl_opacity.valueChanged.connect(self._apply_tpl_props)
+        row_tpl_fx.addWidget(self.cb_tpl_blend, 1)
+        row_tpl_fx.addWidget(self.sp_tpl_opacity)
+        form_tpl.addRow(tr("art_studio.lbl_tpl_blend", "Base PNG:"), row_tpl_fx)
+
         right_lay.addWidget(self.grp_tpl)
 
-        self.grp_slots = QGroupBox("Capas (Arriba = Delante)")
+        # 2. Pila de Capas Estilo Photoshop + Sub-pestañas de Propiedades
+        self.grp_slots = QGroupBox(tr("art_studio.grp_layers", "Layers (Top = Front)"))
         slots_lay = QVBoxLayout(self.grp_slots)
+        slots_lay.setSpacing(6)
+
         self.slot_list = QListWidget()
-        self.slot_list.setMinimumHeight(110)
-        self.slot_list.setMaximumHeight(150)
+        self.slot_list.setMinimumHeight(125)
+        self.slot_list.setMaximumHeight(175)
         self.slot_list.setStyleSheet(
             "QListWidget::item { padding: 1px; border: none; } "
-            "QListWidget::item:selected { background: rgba(56, 189, 248, 45); border: none; border-radius: 4px; }"
+            "QListWidget::item:selected { background: rgba(56, 189, 248, 50); border: none; border-radius: 4px; }"
         )
         self.slot_list.currentRowChanged.connect(self._on_slot_row_changed)
         slots_lay.addWidget(self.slot_list)
 
         row_layer_order = QHBoxLayout()
-        btn_layer_up = QPushButton("⬆ Subir Capa")
+        btn_layer_up = QPushButton(tr("art_studio.layer_up", "⬆ Move Up"))
         btn_layer_up.clicked.connect(lambda: self._move_layer(-1))
-        btn_layer_down = QPushButton("⬇ Bajar Capa")
+        btn_layer_down = QPushButton(tr("art_studio.layer_down", "⬇ Move Down"))
         btn_layer_down.clicked.connect(lambda: self._move_layer(1))
         row_layer_order.addWidget(btn_layer_up)
         row_layer_order.addWidget(btn_layer_down)
         slots_lay.addLayout(row_layer_order)
 
+        # Sub-pestañas para Geometría/Texto vs Estilos/Color
+        self.prop_tabs = QTabWidget()
+        self.prop_tabs.addTab(self._build_layer_geom_subtab(), tr("art_studio.subtab.geom", "📐 Layer & Geometry"))
+        self.prop_tabs.addTab(self._build_layer_fx_subtab(), tr("art_studio.subtab.fx", "✨ Styles & Color"))
+        slots_lay.addWidget(self.prop_tabs)
+
+        right_lay.addWidget(self.grp_slots)
+        right_lay.addStretch(1)
+
+        right_scroll.setWidget(right)
+
+        splitter.addWidget(left_scroll)
+        splitter.addWidget(center)
+        splitter.addWidget(right_scroll)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([230, 560, 340])
+        return tab
+
+    def _build_layer_geom_subtab(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(6, 8, 6, 6)
+        lay.setSpacing(6)
+
         form_slot = QFormLayout()
+        form_slot.setSpacing(5)
         self.ed_slot_name = QLineEdit()
         self.ed_slot_name.editingFinished.connect(self._apply_slot_props)
+
+        row_blend_op = QHBoxLayout()
         self.cb_slot_blend = QComboBox()
         self.cb_slot_blend.addItems(list(VALID_BLEND_MODES))
         self.cb_slot_blend.currentTextChanged.connect(self._apply_slot_props)
@@ -327,43 +671,232 @@ class ArtStudioWidget(QWidget):
         self.sp_slot_opacity.setSingleStep(0.05)
         self.sp_slot_opacity.setValue(1.0)
         self.sp_slot_opacity.valueChanged.connect(self._apply_slot_props)
-        self.chk_tpl_alpha = QCheckBox("Recortar con alfa del template")
+        row_blend_op.addWidget(self.cb_slot_blend, 1)
+        row_blend_op.addWidget(self.sp_slot_opacity)
+
+        self.cb_slot_binding = QComboBox()
+        for bkey, i18n_k, fb in _MEDIA_BINDING_KEYS:
+            self.cb_slot_binding.addItem(tr(i18n_k, fb), bkey)
+        self.cb_slot_binding.currentIndexChanged.connect(self._apply_slot_props)
+
+        self.chk_tpl_alpha = QCheckBox(tr("art_studio.chk_alpha_mask", "Clip to base template alpha"))
         self.chk_tpl_alpha.toggled.connect(self._apply_slot_props)
 
-        form_slot.addRow("Nombre zona:", self.ed_slot_name)
-        form_slot.addRow("Fusión:", self.cb_slot_blend)
-        form_slot.addRow("Opacidad:", self.sp_slot_opacity)
+        form_slot.addRow(tr("art_studio.lbl_zone_name", "Layer name:"), self.ed_slot_name)
+        form_slot.addRow(tr("art_studio.lbl_blend_op", "Blend / Op.:"), row_blend_op)
+        form_slot.addRow(tr("art_studio.lbl_default_bind", "Batch source:"), self.cb_slot_binding)
         form_slot.addRow("", self.chk_tpl_alpha)
-        slots_lay.addLayout(form_slot)
+        lay.addLayout(form_slot)
 
-        # Controles exclusivos de Vector: cantidad de esquinas y redondeo común / por esquina
-        self.vec_props_widget = QGroupBox("Esquinas y Redondeo (Vector)")
+        # Grupo de Reencuadre Interno (activo para vector, disc y sticker)
+        self.inner_frame_group = QGroupBox(tr("art_studio.grp_inner_frame", "Inner Image Framing"))
+        if_form = QFormLayout(self.inner_frame_group)
+        if_form.setSpacing(4)
+
+        row_fit_zoom = QHBoxLayout()
+        self.cb_slot_fit = QComboBox()
+        self.cb_slot_fit.addItems(list(VALID_FIT_MODES))
+        self.cb_slot_fit.currentTextChanged.connect(self._apply_slot_inner_framing)
+        self.sp_slot_zoom = QDoubleSpinBox()
+        self.sp_slot_zoom.setRange(0.1, 8.0)
+        self.sp_slot_zoom.setSingleStep(0.05)
+        self.sp_slot_zoom.setValue(1.0)
+        self.sp_slot_zoom.setSuffix("×")
+        self.sp_slot_zoom.valueChanged.connect(self._apply_slot_inner_framing)
+        row_fit_zoom.addWidget(self.cb_slot_fit, 1)
+        row_fit_zoom.addWidget(self.sp_slot_zoom)
+        if_form.addRow(tr("art_studio.lbl_fit_zoom", "Fit / Zoom:"), row_fit_zoom)
+
+        row_off = QHBoxLayout()
+        self.sp_slot_off_x = QDoubleSpinBox()
+        self.sp_slot_off_x.setRange(-4000.0, 4000.0)
+        self.sp_slot_off_x.setSingleStep(2.0)
+        self.sp_slot_off_x.setDecimals(1)
+        self.sp_slot_off_x.valueChanged.connect(self._apply_slot_inner_framing)
+        self.sp_slot_off_y = QDoubleSpinBox()
+        self.sp_slot_off_y.setRange(-4000.0, 4000.0)
+        self.sp_slot_off_y.setSingleStep(2.0)
+        self.sp_slot_off_y.setDecimals(1)
+        self.sp_slot_off_y.valueChanged.connect(self._apply_slot_inner_framing)
+        row_off.addWidget(self.sp_slot_off_x, 1)
+        row_off.addWidget(self.sp_slot_off_y, 1)
+        if_form.addRow(tr("art_studio.lbl_offset_xy", "Offset X / Y:"), row_off)
+
+        row_irot = QHBoxLayout()
+        self.sp_slot_irot = QDoubleSpinBox()
+        self.sp_slot_irot.setRange(-180.0, 180.0)
+        self.sp_slot_irot.setSingleStep(1.0)
+        self.sp_slot_irot.setDecimals(1)
+        self.sp_slot_irot.setSuffix("°")
+        self.sp_slot_irot.valueChanged.connect(self._apply_slot_inner_framing)
+        btn_reset_inner = QPushButton(tr("art_studio.btn_reset_inner", "↺ Center"))
+        btn_reset_inner.clicked.connect(self._on_reset_slot_inner_framing)
+        row_irot.addWidget(self.sp_slot_irot, 1)
+        row_irot.addWidget(btn_reset_inner)
+        if_form.addRow(tr("art_studio.lbl_inner_rot", "Inner Rot.:"), row_irot)
+
+        self.btn_load_sample_img = QPushButton(tr("art_studio.btn_sample_img", "🖼️ Choose Image..."))
+        self.btn_load_sample_img.clicked.connect(lambda: self._on_load_slot_image(self.canvas))
+        if_form.addRow("", self.btn_load_sample_img)
+        lay.addWidget(self.inner_frame_group)
+
+        # Controles exactos de Disco
+        self.disc_props_widget = QGroupBox(tr("art_studio.grp_disc_geom", "Disc Geometry"))
+        disc_form = QFormLayout(self.disc_props_widget)
+        row_dc = QHBoxLayout()
+        self.sp_disc_cx = QDoubleSpinBox()
+        self.sp_disc_cx.setRange(-4000.0, 8192.0)
+        self.sp_disc_cx.setDecimals(1)
+        self.sp_disc_cx.valueChanged.connect(self._on_disc_geom_changed)
+        self.sp_disc_cy = QDoubleSpinBox()
+        self.sp_disc_cy.setRange(-4000.0, 8192.0)
+        self.sp_disc_cy.setDecimals(1)
+        self.sp_disc_cy.valueChanged.connect(self._on_disc_geom_changed)
+        row_dc.addWidget(self.sp_disc_cx, 1)
+        row_dc.addWidget(self.sp_disc_cy, 1)
+        disc_form.addRow(tr("art_studio.lbl_disc_center", "Center X / Y:"), row_dc)
+
+        row_dr = QHBoxLayout()
+        self.sp_disc_rout = QDoubleSpinBox()
+        self.sp_disc_rout.setRange(10.0, 4096.0)
+        self.sp_disc_rout.setDecimals(1)
+        self.sp_disc_rout.setSuffix(" px")
+        self.sp_disc_rout.valueChanged.connect(self._on_disc_geom_changed)
+        self.sp_disc_rin = QDoubleSpinBox()
+        self.sp_disc_rin.setRange(0.0, 4096.0)
+        self.sp_disc_rin.setDecimals(1)
+        self.sp_disc_rin.setSuffix(" px")
+        self.sp_disc_rin.valueChanged.connect(self._on_disc_geom_changed)
+        row_dr.addWidget(self.sp_disc_rout, 1)
+        row_dr.addWidget(self.sp_disc_rin, 1)
+        disc_form.addRow(tr("art_studio.lbl_disc_radii", "Outer / Hole R:"), row_dr)
+        lay.addWidget(self.disc_props_widget)
+
+        # Controles de Texto Artístico / Dinámico
+        self.text_props_widget = QGroupBox(tr("art_studio.grp_text", "Typography & Metadata"))
+        tx_lay = QVBoxLayout(self.text_props_widget)
+        tx_lay.setSpacing(5)
+
+        self.ed_text_content = QLineEdit()
+        self.ed_text_content.setPlaceholderText("{title}")
+        self.ed_text_content.textChanged.connect(self._on_text_props_changed)
+        tx_lay.addWidget(self.ed_text_content)
+
+        self.cb_text_vars = QComboBox()
+        self.cb_text_vars.addItem(tr("art_studio.insert_var", "＋ Insert dynamic variable…"), "")
+        for tok, desc in (
+            ("{title}", "{title}"),
+            ("{year}", "{year}"),
+            ("{manufacturer}", "{manufacturer}"),
+            ("{genre}", "{genre}"),
+            ("{players}", "{players}"),
+            ("{rom_name}", "{rom_name}"),
+        ):
+            self.cb_text_vars.addItem(desc, tok)
+        self.cb_text_vars.activated.connect(self._on_insert_text_var)
+        tx_lay.addWidget(self.cb_text_vars)
+
+        row_font = QHBoxLayout()
+        self.cb_font_family = QComboBox()
+        self.cb_font_family.addItems(QFontDatabase.families())
+        self.cb_font_family.currentTextChanged.connect(self._on_text_props_changed)
+        btn_pick_ttf = QPushButton("📂")
+        btn_pick_ttf.setFixedWidth(30)
+        btn_pick_ttf.setToolTip(tr("art_studio.pick_font_tip", "Load custom .ttf / .otf font file"))
+        btn_pick_ttf.clicked.connect(self._on_pick_custom_font)
+        row_font.addWidget(self.cb_font_family, 1)
+        row_font.addWidget(btn_pick_ttf)
+        tx_lay.addLayout(row_font)
+
+        row_fstyle = QHBoxLayout()
+        self.sp_font_size = QSpinBox()
+        self.sp_font_size.setRange(8, 500)
+        self.sp_font_size.setValue(64)
+        self.sp_font_size.setSuffix(" px")
+        self.sp_font_size.valueChanged.connect(self._on_text_props_changed)
+        self.chk_font_bold = QCheckBox("B")
+        self.chk_font_bold.setStyleSheet("font-weight: bold;")
+        self.chk_font_bold.toggled.connect(self._on_text_props_changed)
+        self.chk_font_italic = QCheckBox("I")
+        self.chk_font_italic.setStyleSheet("font-style: italic;")
+        self.chk_font_italic.toggled.connect(self._on_text_props_changed)
+        self.cb_text_align = QComboBox()
+        self.cb_text_align.addItem(tr("art_studio.align_left", "Left"), "left")
+        self.cb_text_align.addItem(tr("art_studio.align_center", "Center"), "center")
+        self.cb_text_align.addItem(tr("art_studio.align_right", "Right"), "right")
+        self.cb_text_align.currentIndexChanged.connect(self._on_text_props_changed)
+        row_fstyle.addWidget(self.sp_font_size, 1)
+        row_fstyle.addWidget(self.chk_font_bold)
+        row_fstyle.addWidget(self.chk_font_italic)
+        row_fstyle.addWidget(self.cb_text_align)
+        tx_lay.addLayout(row_fstyle)
+
+        row_tcol = QHBoxLayout()
+        self.btn_text_color = QPushButton("#FFFFFF")
+        self.btn_text_color.clicked.connect(lambda: self._pick_slot_color("text_color", self.btn_text_color))
+        self.chk_text_grad = QCheckBox(tr("art_studio.chk_gradient", "Gradient"))
+        self.chk_text_grad.toggled.connect(self._on_text_props_changed)
+        self.btn_text_color2 = QPushButton("#38BDF8")
+        self.btn_text_color2.clicked.connect(lambda: self._pick_slot_color("text_color2", self.btn_text_color2))
+        row_tcol.addWidget(self.btn_text_color, 1)
+        row_tcol.addWidget(self.chk_text_grad)
+        row_tcol.addWidget(self.btn_text_color2, 1)
+        tx_lay.addLayout(row_tcol)
+
+        row_tout = QHBoxLayout()
+        row_tout.addWidget(QLabel(tr("art_studio.lbl_text_outline", "Outline:")))
+        self.sp_text_outline_w = QDoubleSpinBox()
+        self.sp_text_outline_w.setRange(0.0, 60.0)
+        self.sp_text_outline_w.setSingleStep(0.5)
+        self.sp_text_outline_w.setSuffix(" px")
+        self.sp_text_outline_w.valueChanged.connect(self._on_text_props_changed)
+        self.btn_text_outline_color = QPushButton("#0F172A")
+        self.btn_text_outline_color.clicked.connect(
+            lambda: self._pick_slot_color("text_outline_color", self.btn_text_outline_color)
+        )
+        row_tout.addWidget(self.sp_text_outline_w)
+        row_tout.addWidget(self.btn_text_outline_color, 1)
+        tx_lay.addLayout(row_tout)
+        lay.addWidget(self.text_props_widget)
+
+        # Controles de Esquinas y Redondeo (Vector / Sticker / Texto)
+        self.vec_props_widget = QGroupBox(tr("art_studio.grp_corners", "Corners & Rounding"))
         vec_lay = QVBoxLayout(self.vec_props_widget)
         vec_lay.setContentsMargins(8, 6, 8, 8)
         vec_lay.setSpacing(6)
+
+        row_vxy = QHBoxLayout()
+        row_vxy.addWidget(QLabel(tr("art_studio.lbl_vertex_xy", "Corner X/Y:")))
+        self.sp_vertex_x = QDoubleSpinBox()
+        self.sp_vertex_x.setRange(-4000.0, 8192.0)
+        self.sp_vertex_x.setDecimals(1)
+        self.sp_vertex_x.valueChanged.connect(self._on_selected_vertex_xy_edited)
+        self.sp_vertex_y = QDoubleSpinBox()
+        self.sp_vertex_y.setRange(-4000.0, 8192.0)
+        self.sp_vertex_y.setDecimals(1)
+        self.sp_vertex_y.valueChanged.connect(self._on_selected_vertex_xy_edited)
+        row_vxy.addWidget(self.sp_vertex_x, 1)
+        row_vxy.addWidget(self.sp_vertex_y, 1)
+        vec_lay.addLayout(row_vxy)
 
         form_vec_top = QFormLayout()
         form_vec_top.setContentsMargins(0, 0, 0, 0)
         self.sp_vertex_count = QSpinBox()
         self.sp_vertex_count.setRange(3, 64)
         self.sp_vertex_count.setValue(4)
-        self.sp_vertex_count.setToolTip(
-            "Cantidad de esquinas del vector (también: doble clic en un borde para sumar o clic derecho en una esquina para quitar)"
-        )
         self.sp_vertex_count.valueChanged.connect(self._on_vertex_count_changed)
-        form_vec_top.addRow("Esquinas:", self.sp_vertex_count)
+        form_vec_top.addRow(tr("art_studio.lbl_corners_cnt", "Corners:"), self.sp_vertex_count)
 
         self.sp_corner_radius = QDoubleSpinBox()
         self.sp_corner_radius.setRange(0.0, 1000.0)
         self.sp_corner_radius.setSingleStep(2.0)
         self.sp_corner_radius.setDecimals(1)
         self.sp_corner_radius.setSuffix(" px")
-        self.sp_corner_radius.setToolTip("Nivel de redondeo en píxeles (0 = esquina recta)")
         self.sp_corner_radius.valueChanged.connect(self._on_corner_radius_changed)
-        form_vec_top.addRow("Redondeo:", self.sp_corner_radius)
+        form_vec_top.addRow(tr("art_studio.lbl_rounding", "Rounding:"), self.sp_corner_radius)
         vec_lay.addLayout(form_vec_top)
 
-        self.chk_uniform_corners = QCheckBox("Valor común en todas las esquinas")
+        self.chk_uniform_corners = QCheckBox(tr("art_studio.chk_uniform_corners", "Uniform radius on all corners"))
         self.chk_uniform_corners.setChecked(True)
         self.chk_uniform_corners.toggled.connect(self._on_uniform_corners_toggled)
         vec_lay.addWidget(self.chk_uniform_corners)
@@ -373,19 +906,19 @@ class ArtStudioWidget(QWidget):
         csel_lay.setContentsMargins(0, 4, 0, 2)
         csel_lay.setSpacing(6)
 
-        self.lbl_corner_target = QLabel("Esquinas a redondear:")
+        self.lbl_corner_target = QLabel("")
         self.lbl_corner_target.setWordWrap(True)
         self.lbl_corner_target.setStyleSheet("font-size: 11px; color: #94a3b8;")
         csel_lay.addWidget(self.lbl_corner_target)
 
         csel_btns = QHBoxLayout()
         csel_btns.setSpacing(6)
-        btn_sel_all = QPushButton("Seleccionar todas")
-        btn_sel_all.setMinimumHeight(26)
+        btn_sel_all = QPushButton(tr("art_studio.btn_sel_all_corners", "Select all"))
+        btn_sel_all.setMinimumHeight(25)
         btn_sel_all.setStyleSheet("padding: 2px 8px; font-size: 11px;")
         btn_sel_all.clicked.connect(self._on_select_all_corners)
-        btn_sel_none = QPushButton("Limpiar")
-        btn_sel_none.setMinimumHeight(26)
+        btn_sel_none = QPushButton(tr("art_studio.btn_clear_corners", "Clear"))
+        btn_sel_none.setMinimumHeight(25)
         btn_sel_none.setStyleSheet("padding: 2px 8px; font-size: 11px;")
         btn_sel_none.clicked.connect(self._on_select_no_corners)
         csel_btns.addWidget(btn_sel_all, 1)
@@ -395,31 +928,152 @@ class ArtStudioWidget(QWidget):
         self.corner_chips_host = QWidget()
         self.corner_chips_grid = QGridLayout(self.corner_chips_host)
         self.corner_chips_grid.setContentsMargins(0, 2, 0, 2)
-        self.corner_chips_grid.setSpacing(6)
+        self.corner_chips_grid.setSpacing(5)
         csel_lay.addWidget(self.corner_chips_host)
 
         vec_lay.addWidget(self.corner_sel_widget)
-        slots_lay.addWidget(self.vec_props_widget)
+        lay.addWidget(self.vec_props_widget)
+        lay.addStretch(1)
+        return page
 
-        row_slot_btns = QHBoxLayout()
-        btn_load_img = QPushButton("Imagen de Prueba...")
-        btn_load_img.setMinimumHeight(28)
-        btn_load_img.clicked.connect(lambda: self._on_load_slot_image(self.canvas))
-        row_slot_btns.addWidget(btn_load_img)
-        slots_lay.addLayout(row_slot_btns)
-        right_lay.addWidget(self.grp_slots)
-        right_lay.addStretch(1)
+    def _build_layer_fx_subtab(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(6, 8, 6, 6)
+        lay.setSpacing(7)
 
-        right_scroll.setWidget(right)
+        # 1. Sombra Paralela (Drop Shadow)
+        grp_sh = QGroupBox(tr("art_studio.fx.grp_shadow", "🌑 Drop Shadow"))
+        sh_form = QFormLayout(grp_sh)
+        sh_form.setSpacing(4)
+        self.chk_shadow = QCheckBox(tr("art_studio.fx.enable_shadow", "Enable Drop Shadow"))
+        self.chk_shadow.toggled.connect(self._on_fx_props_changed)
+        sh_form.addRow("", self.chk_shadow)
 
-        splitter.addWidget(left)
-        splitter.addWidget(center)
-        splitter.addWidget(right_scroll)
-        splitter.setSizes([220, 650, 320])
-        return tab
+        row_sh_col = QHBoxLayout()
+        self.btn_shadow_color = QPushButton("#000000")
+        self.btn_shadow_color.clicked.connect(lambda: self._pick_slot_color("shadow_color", self.btn_shadow_color))
+        self.sp_shadow_opacity = QDoubleSpinBox()
+        self.sp_shadow_opacity.setRange(0.0, 1.0)
+        self.sp_shadow_opacity.setSingleStep(0.05)
+        self.sp_shadow_opacity.valueChanged.connect(self._on_fx_props_changed)
+        row_sh_col.addWidget(self.btn_shadow_color, 1)
+        row_sh_col.addWidget(self.sp_shadow_opacity)
+        sh_form.addRow(tr("art_studio.fx.color_op", "Color / Op.:"), row_sh_col)
+
+        row_sh_off = QHBoxLayout()
+        self.sp_shadow_ox = QDoubleSpinBox()
+        self.sp_shadow_ox.setRange(-300.0, 300.0)
+        self.sp_shadow_ox.setDecimals(1)
+        self.sp_shadow_ox.valueChanged.connect(self._on_fx_props_changed)
+        self.sp_shadow_oy = QDoubleSpinBox()
+        self.sp_shadow_oy.setRange(-300.0, 300.0)
+        self.sp_shadow_oy.setDecimals(1)
+        self.sp_shadow_oy.valueChanged.connect(self._on_fx_props_changed)
+        row_sh_off.addWidget(self.sp_shadow_ox, 1)
+        row_sh_off.addWidget(self.sp_shadow_oy, 1)
+        sh_form.addRow(tr("art_studio.fx.offset_xy", "Offset X / Y:"), row_sh_off)
+
+        self.sp_shadow_blur = QDoubleSpinBox()
+        self.sp_shadow_blur.setRange(0.0, 120.0)
+        self.sp_shadow_blur.setSingleStep(1.0)
+        self.sp_shadow_blur.setSuffix(" px")
+        self.sp_shadow_blur.valueChanged.connect(self._on_fx_props_changed)
+        sh_form.addRow(tr("art_studio.fx.blur", "Blur:"), self.sp_shadow_blur)
+        lay.addWidget(grp_sh)
+
+        # 2. Trazo Exterior (Stroke)
+        grp_st = QGroupBox(tr("art_studio.fx.grp_stroke", "✒️ Outer Stroke / Outline"))
+        st_form = QFormLayout(grp_st)
+        st_form.setSpacing(4)
+        self.chk_stroke = QCheckBox(tr("art_studio.fx.enable_stroke", "Enable Outer Stroke"))
+        self.chk_stroke.toggled.connect(self._on_fx_props_changed)
+        st_form.addRow("", self.chk_stroke)
+
+        row_st = QHBoxLayout()
+        self.btn_stroke_color = QPushButton("#FFFFFF")
+        self.btn_stroke_color.clicked.connect(lambda: self._pick_slot_color("stroke_color", self.btn_stroke_color))
+        self.sp_stroke_width = QDoubleSpinBox()
+        self.sp_stroke_width.setRange(0.5, 80.0)
+        self.sp_stroke_width.setSingleStep(0.5)
+        self.sp_stroke_width.setSuffix(" px")
+        self.sp_stroke_width.valueChanged.connect(self._on_fx_props_changed)
+        self.sp_stroke_opacity = QDoubleSpinBox()
+        self.sp_stroke_opacity.setRange(0.0, 1.0)
+        self.sp_stroke_opacity.setSingleStep(0.05)
+        self.sp_stroke_opacity.valueChanged.connect(self._on_fx_props_changed)
+        row_st.addWidget(self.btn_stroke_color, 1)
+        row_st.addWidget(self.sp_stroke_width)
+        row_st.addWidget(self.sp_stroke_opacity)
+        st_form.addRow(tr("art_studio.fx.stroke_cfg", "Color/W/Op:"), row_st)
+        lay.addWidget(grp_st)
+
+        # 3. Resplandor Exterior (Outer Glow)
+        grp_gl = QGroupBox(tr("art_studio.fx.grp_glow", "🌟 Outer Glow"))
+        gl_form = QFormLayout(grp_gl)
+        gl_form.setSpacing(4)
+        self.chk_glow = QCheckBox(tr("art_studio.fx.enable_glow", "Enable Outer Glow"))
+        self.chk_glow.toggled.connect(self._on_fx_props_changed)
+        gl_form.addRow("", self.chk_glow)
+
+        row_gl = QHBoxLayout()
+        self.btn_glow_color = QPushButton("#38BDF8")
+        self.btn_glow_color.clicked.connect(lambda: self._pick_slot_color("glow_color", self.btn_glow_color))
+        self.sp_glow_blur = QDoubleSpinBox()
+        self.sp_glow_blur.setRange(1.0, 120.0)
+        self.sp_glow_blur.setSingleStep(1.0)
+        self.sp_glow_blur.setSuffix(" px")
+        self.sp_glow_blur.valueChanged.connect(self._on_fx_props_changed)
+        self.sp_glow_opacity = QDoubleSpinBox()
+        self.sp_glow_opacity.setRange(0.0, 1.0)
+        self.sp_glow_opacity.setSingleStep(0.05)
+        self.sp_glow_opacity.valueChanged.connect(self._on_fx_props_changed)
+        row_gl.addWidget(self.btn_glow_color, 1)
+        row_gl.addWidget(self.sp_glow_blur)
+        row_gl.addWidget(self.sp_glow_opacity)
+        gl_form.addRow(tr("art_studio.fx.glow_cfg", "Color/R/Op:"), row_gl)
+        lay.addWidget(grp_gl)
+
+        # 4. Ajustes de Color y Desenfoque
+        self.grp_color_adj = QGroupBox(tr("art_studio.fx.grp_adjust", "🎚 Color & Blur Adjustments"))
+        adj_form = QFormLayout(self.grp_color_adj)
+        adj_form.setSpacing(4)
+
+        self.sp_adj_bright = QDoubleSpinBox()
+        self.sp_adj_bright.setRange(-100.0, 100.0)
+        self.sp_adj_bright.setSingleStep(5.0)
+        self.sp_adj_bright.valueChanged.connect(self._on_fx_props_changed)
+        adj_form.addRow(tr("art_studio.fx.brightness", "Brightness:"), self.sp_adj_bright)
+
+        self.sp_adj_contrast = QDoubleSpinBox()
+        self.sp_adj_contrast.setRange(-100.0, 100.0)
+        self.sp_adj_contrast.setSingleStep(5.0)
+        self.sp_adj_contrast.valueChanged.connect(self._on_fx_props_changed)
+        adj_form.addRow(tr("art_studio.fx.contrast", "Contrast:"), self.sp_adj_contrast)
+
+        self.sp_adj_sat = QDoubleSpinBox()
+        self.sp_adj_sat.setRange(-100.0, 100.0)
+        self.sp_adj_sat.setSingleStep(5.0)
+        self.sp_adj_sat.valueChanged.connect(self._on_fx_props_changed)
+        adj_form.addRow(tr("art_studio.fx.saturation", "Saturation:"), self.sp_adj_sat)
+
+        self.sp_adj_blur = QDoubleSpinBox()
+        self.sp_adj_blur.setRange(0.0, 60.0)
+        self.sp_adj_blur.setSingleStep(1.0)
+        self.sp_adj_blur.setSuffix(" px")
+        self.sp_adj_blur.valueChanged.connect(self._on_fx_props_changed)
+        adj_form.addRow(tr("art_studio.fx.image_blur", "Image Blur:"), self.sp_adj_blur)
+
+        btn_reset_adj = QPushButton(tr("art_studio.fx.reset_adjust", "↺ Reset Adjustments"))
+        btn_reset_adj.clicked.connect(self._on_reset_color_adjustments)
+        adj_form.addRow("", btn_reset_adj)
+        lay.addWidget(self.grp_color_adj)
+
+        lay.addStretch(1)
+        return page
 
     # ------------------------------------------------------------------
-    # Pestaña 2: Generar Media
+    # Pestaña 2: Generar Media (Individual + Lote Multi-Zona con Listas PlayNexus)
     # ------------------------------------------------------------------
     def _build_generate_tab(self) -> QWidget:
         tab = QWidget()
@@ -427,98 +1081,241 @@ class ArtStudioWidget(QWidget):
         lay.setContentsMargins(4, 4, 4, 4)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, tab)
+        splitter.setChildrenCollapsible(False)
         lay.addWidget(splitter)
 
         # Izquierda: Selector de Templates guardados
         left = QWidget()
+        left.setMinimumWidth(190)
+        left.setMaximumWidth(275)
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(4, 4, 4, 4)
         left_lay.setSpacing(6)
-        left_lay.addWidget(QLabel("<b>Elegir Template</b>"))
+        left_lay.addWidget(QLabel(f"<b>{tr('art_studio.gen.choose_tpl', 'Choose Template')}</b>"))
         self.gen_tpl_list = _TemplateTreeWidget(allow_drag=False)
         self.gen_tpl_list.itemClicked.connect(self._on_gen_select_template)
         left_lay.addWidget(self.gen_tpl_list, 1)
 
-        # Centro: Canvas bloqueado (solo preview + drop de imágenes)
+        # Centro: Vista previa interactiva + Selector de Juego en vivo
         center = QWidget()
+        center.setMinimumWidth(260)
         center_lay = QVBoxLayout(center)
         center_lay.setContentsMargins(0, 0, 0, 0)
         center_lay.setSpacing(6)
 
-        tb = QHBoxLayout()
-        btn_z_out = QPushButton("Zoom -")
+        tb = _FlowLayout(margin=2, h_spacing=5, v_spacing=4)
+        btn_z_out = QPushButton("−")
+        btn_z_out.setFixedWidth(28)
         btn_z_out.clicked.connect(lambda: self.gen_canvas.set_zoom(self.gen_canvas._zoom / 1.2))
-        btn_fit = QPushButton("Ajustar")
+        btn_fit = QPushButton(tr("art_studio.btn_fit", "Fit"))
         btn_fit.clicked.connect(lambda: self.gen_canvas.fit_to_view())
-        btn_z_in = QPushButton("Zoom +")
+        btn_z_in = QPushButton("+")
+        btn_z_in.setFixedWidth(28)
         btn_z_in.clicked.connect(lambda: self.gen_canvas.set_zoom(self.gen_canvas._zoom * 1.2))
-        lbl_hint = QLabel("Arrastrá una imagen sobre la zona o usá 'Cargar Imagen...'")
-        lbl_hint.setStyleSheet("color: #94a3b8;")
-        for w in (btn_z_out, btn_fit, btn_z_in, lbl_hint):
+        for w in (btn_z_out, btn_fit, btn_z_in):
             tb.addWidget(w)
-        tb.addStretch(1)
+
+        self.lbl_gen_preview_game = QLabel(tr("art_studio.gen.preview_game", "🎮 Preview Game:"))
+        self.cb_gen_preview_game = QComboBox()
+        self.cb_gen_preview_game.setMinimumWidth(190)
+        self.cb_gen_preview_game.setEditable(True)
+        self.cb_gen_preview_game.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.cb_gen_preview_game.currentIndexChanged.connect(self._on_gen_preview_game_changed)
+        tb.addWidget(self.lbl_gen_preview_game)
+        tb.addWidget(self.cb_gen_preview_game)
         center_lay.addLayout(tb)
 
         self.gen_canvas = ArtStudioCanvas()
         self.gen_canvas.edit_mode = False
         self.gen_canvas.slot_selected.connect(lambda _: self._sync_gen_inspector())
+        self.gen_canvas.slot_modified.connect(lambda _: self._sync_gen_inspector())
         self.gen_canvas.image_dropped_on_slot.connect(lambda *_: self._sync_gen_inspector())
         center_lay.addWidget(self.gen_canvas, 1)
 
-        # Derecha: Reencuadre + Exportar / Batch
+        lbl_hint = QLabel(tr("art_studio.gen.drag_hint", "Drag inside a zone to pan · Ctrl+Wheel to zoom"))
+        lbl_hint.setStyleSheet("color: #94a3b8; font-size: 11px; padding: 2px 4px;")
+        lbl_hint.setWordWrap(True)
+        lbl_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        center_lay.addWidget(lbl_hint)
+
+        # Derecha: Origen (Lista PlayNexus vs Carpeta), Mapeo Multi-Zona, Reencuadre y Exportación
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        right_scroll.setMinimumWidth(315)
+
         right = QWidget()
         right_lay = QVBoxLayout(right)
-        right_lay.setContentsMargins(4, 4, 4, 4)
+        right_lay.setContentsMargins(4, 4, 8, 8)
         right_lay.setSpacing(8)
 
-        grp_gen_slots = QGroupBox("Capas / Zonas del Template")
+        # 1. Origen y Mapeo Multi-Zona
+        grp_src = QGroupBox(tr("art_studio.gen.grp_source", "1. Data Source & Zone Mapping"))
+        src_lay = QVBoxLayout(grp_src)
+        src_lay.setSpacing(6)
+
+        self.cb_gen_source_mode = QComboBox()
+        self.cb_gen_source_mode.addItem(tr("art_studio.gen.mode_list", "🗂 PlayNexus Game List (Multi-Zone)"), "list")
+        self.cb_gen_source_mode.addItem(tr("art_studio.gen.mode_folder", "📁 Loose Images Folder / Single"), "folder")
+        self.cb_gen_source_mode.currentIndexChanged.connect(self._on_gen_source_mode_changed)
+        src_lay.addWidget(self.cb_gen_source_mode)
+
+        self.gen_list_host = QWidget()
+        gl_lay = QVBoxLayout(self.gen_list_host)
+        gl_lay.setContentsMargins(0, 0, 0, 0)
+        gl_lay.setSpacing(5)
+
+        row_glist = QHBoxLayout()
+        row_glist.addWidget(QLabel(tr("art_studio.gen.lbl_list", "List:")))
+        self.cb_gen_list = QComboBox()
+        self.cb_gen_list.currentIndexChanged.connect(self._on_gen_list_changed)
+        row_glist.addWidget(self.cb_gen_list, 1)
+        gl_lay.addLayout(row_glist)
+
+        self.gen_zone_map_box = QGroupBox(tr("art_studio.gen.grp_zone_map", "Media Source per Zone"))
+        self.gen_zone_map_form = QFormLayout(self.gen_zone_map_box)
+        self.gen_zone_map_form.setSpacing(4)
+        gl_lay.addWidget(self.gen_zone_map_box)
+        src_lay.addWidget(self.gen_list_host)
+        right_lay.addWidget(grp_src)
+
+        # 2. Reencuadre de la Zona Seleccionada
+        grp_gen_slots = QGroupBox(tr("art_studio.gen.grp_framing", "2. Active Zone Framing"))
         gen_slots_lay = QVBoxLayout(grp_gen_slots)
         self.gen_slot_list = QListWidget()
-        self.gen_slot_list.setMaximumHeight(130)
+        self.gen_slot_list.setMaximumHeight(110)
         self.gen_slot_list.currentRowChanged.connect(self._on_gen_slot_row_changed)
         gen_slots_lay.addWidget(self.gen_slot_list)
-        right_lay.addWidget(grp_gen_slots)
 
-        grp_fit = QGroupBox("Reencuadre de Imagen")
-        form_fit = QFormLayout(grp_fit)
+        form_fit = QFormLayout()
+        form_fit.setSpacing(4)
         self.cb_gen_fit = QComboBox()
         self.cb_gen_fit.addItems(list(VALID_FIT_MODES))
         self.cb_gen_fit.currentTextChanged.connect(self._apply_gen_props)
+
         self.sp_gen_zoom = QDoubleSpinBox()
-        self.sp_gen_zoom.setRange(0.1, 5.0)
+        self.sp_gen_zoom.setRange(0.1, 8.0)
         self.sp_gen_zoom.setSingleStep(0.05)
         self.sp_gen_zoom.setValue(1.0)
+        self.sp_gen_zoom.setSuffix("×")
         self.sp_gen_zoom.valueChanged.connect(self._apply_gen_props)
-        form_fit.addRow("Ajuste:", self.cb_gen_fit)
-        form_fit.addRow("Zoom interno:", self.sp_gen_zoom)
-        right_lay.addWidget(grp_fit)
 
-        btn_load = QPushButton("Cargar Imagen...")
+        row_goff = QHBoxLayout()
+        self.sp_gen_off_x = QDoubleSpinBox()
+        self.sp_gen_off_x.setRange(-4000.0, 4000.0)
+        self.sp_gen_off_x.setDecimals(1)
+        self.sp_gen_off_x.valueChanged.connect(self._apply_gen_props)
+        self.sp_gen_off_y = QDoubleSpinBox()
+        self.sp_gen_off_y.setRange(-4000.0, 4000.0)
+        self.sp_gen_off_y.setDecimals(1)
+        self.sp_gen_off_y.valueChanged.connect(self._apply_gen_props)
+        row_goff.addWidget(self.sp_gen_off_x, 1)
+        row_goff.addWidget(self.sp_gen_off_y, 1)
+
+        row_grot = QHBoxLayout()
+        self.sp_gen_irot = QDoubleSpinBox()
+        self.sp_gen_irot.setRange(-180.0, 180.0)
+        self.sp_gen_irot.setDecimals(1)
+        self.sp_gen_irot.setSuffix("°")
+        self.sp_gen_irot.valueChanged.connect(self._apply_gen_props)
+        btn_gen_center = QPushButton(tr("art_studio.btn_reset_inner", "↺ Center"))
+        btn_gen_center.clicked.connect(self._on_reset_gen_framing)
+        row_grot.addWidget(self.sp_gen_irot, 1)
+        row_grot.addWidget(btn_gen_center)
+
+        form_fit.addRow(tr("art_studio.gen.lbl_fit", "Fit mode:"), self.cb_gen_fit)
+        form_fit.addRow(tr("art_studio.gen.lbl_zoom", "Inner zoom:"), self.sp_gen_zoom)
+        form_fit.addRow(tr("art_studio.lbl_offset_xy", "Offset X / Y:"), row_goff)
+        form_fit.addRow(tr("art_studio.lbl_inner_rot", "Inner Rot.:"), row_grot)
+        gen_slots_lay.addLayout(form_fit)
+
+        btn_load = QPushButton(tr("art_studio.gen.btn_load_img", "🖼️ Load Custom Image into Zone..."))
         btn_load.clicked.connect(lambda: self._on_load_slot_image(self.gen_canvas))
-        right_lay.addWidget(btn_load)
+        gen_slots_lay.addWidget(btn_load)
+        right_lay.addWidget(grp_gen_slots)
+
+        # 3. Exportación y Calidad
+        grp_exp = QGroupBox(tr("art_studio.gen.grp_export", "3. Output & Batch Export"))
+        exp_lay = QVBoxLayout(grp_exp)
+        exp_form = QFormLayout()
+        exp_form.setSpacing(4)
+
+        self.cb_gen_format = QComboBox()
+        self.cb_gen_format.addItem("PNG (RGBA Transparente)", ".png")
+        self.cb_gen_format.addItem("WebP (RGBA Ligero)", ".webp")
+        self.cb_gen_format.addItem("JPEG (.jpg)", ".jpg")
+        exp_form.addRow(tr("art_studio.gen.lbl_format", "Format:"), self.cb_gen_format)
+
+        self.cb_gen_ss = QComboBox()
+        self.cb_gen_ss.addItem(tr("art_studio.gen.ss_2x", "2× High Quality (Fast)"), 2)
+        self.cb_gen_ss.addItem(tr("art_studio.gen.ss_4x", "4× Ultra Supersampling"), 4)
+        exp_form.addRow(tr("art_studio.gen.lbl_quality", "Quality:"), self.cb_gen_ss)
+
+        self.cb_gen_dest_target = QComboBox()
+        exp_form.addRow(tr("art_studio.gen.lbl_dest", "Destination:"), self.cb_gen_dest_target)
+
+        self.chk_gen_autotrim = QCheckBox(tr("art_studio.chk_auto_trim", "✂️ Auto-Trim transparent margins on export"))
+        exp_form.addRow("", self.chk_gen_autotrim)
+        exp_lay.addLayout(exp_form)
+
+        btn_export = QPushButton(tr("art_studio.gen.btn_export_single", "💾 Export Current Image..."))
+        btn_export.clicked.connect(self._on_export_single)
+        btn_batch = QPushButton(tr("art_studio.gen.btn_export_batch", "⚡ Batch Generate All..."))
+        btn_batch.setStyleSheet(
+            "QPushButton { background-color: #0284c7; color: #ffffff; font-weight: bold; padding: 7px 12px; border-radius: 5px; } "
+            "QPushButton:hover { background-color: #0369a1; } "
+            "QPushButton:disabled { background-color: #1e293b; color: #64748b; border: 1px solid #334155; }"
+        )
+        btn_batch.clicked.connect(self._on_batch_generate)
+        exp_lay.addWidget(btn_export)
+        exp_lay.addWidget(btn_batch)
+        right_lay.addWidget(grp_exp)
 
         right_lay.addStretch(1)
-
-        btn_export = QPushButton("Exportar Imagen...")
-        btn_export.clicked.connect(self._on_export_single)
-        btn_batch = QPushButton("Generar en Lote para Lista...")
-        btn_batch.clicked.connect(self._on_batch_generate)
-        right_lay.addWidget(btn_export)
-        right_lay.addWidget(btn_batch)
+        right_scroll.setWidget(right)
 
         splitter.addWidget(left)
         splitter.addWidget(center)
-        splitter.addWidget(right)
-        splitter.setSizes([220, 680, 260])
+        splitter.addWidget(right_scroll)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([215, 580, 340])
         return tab
 
+    # ------------------------------------------------------------------
+    # Eventos de Barra Superior, Undo/Redo, Alineación y Varita Mágica
+    # ------------------------------------------------------------------
     def _on_undo(self) -> None:
-        if self.canvas.edit_mode and self.canvas.undo():
-            self._mark_dirty()
-            self._sync_ui_from_template()
+        if self.canvas.edit_mode:
+            self.canvas.undo()
 
     def _on_redo(self) -> None:
-        if self.canvas.edit_mode and self.canvas.redo():
+        if self.canvas.edit_mode:
+            self.canvas.redo()
+
+    def _on_canvas_history_changed(self) -> None:
+        self._mark_dirty()
+        self._sync_ui_from_template()
+
+    def _on_canvas_tool_mode_changed(self, mode: str) -> None:
+        mapping = {
+            "vertex": self.btn_tool_vertex,
+            "bbox": self.btn_tool_bbox,
+            "pan_inner": self.btn_tool_pan_inner,
+            "magic_wand": self.btn_tool_wand,
+        }
+        btn = mapping.get(mode)
+        if btn and not btn.isChecked():
+            btn.setChecked(True)
+
+    def _on_magic_wand_result(self, ok: bool, msg: str) -> None:
+        self.lbl_canvas_status.setText(f"{'✨' if ok else '⚠'} {msg}")
+        self.lbl_canvas_status.setStyleSheet(
+            f"color: {'#4ade80' if ok else '#fbbf24'}; font-size: 11px; font-weight: bold;"
+        )
+        if ok:
             self._mark_dirty()
             self._sync_ui_from_template()
 
@@ -526,8 +1323,22 @@ class ArtStudioWidget(QWidget):
         self.canvas.show_guides = checked
         self.canvas.update()
 
+    def _on_toggle_snap(self, checked: bool) -> None:
+        self.canvas.snap_enabled = checked
+        self.canvas.update()
+
+    def _on_quick_align(self, action: str) -> None:
+        if self.canvas.edit_mode and self.canvas.align_selected_slot(action):
+            self._mark_dirty()
+            self._sync_slot_inspector()
+
+    def _on_quick_flip(self, horizontal: bool) -> None:
+        if self.canvas.edit_mode and self.canvas.flip_selected_slot(horizontal=horizontal):
+            self._mark_dirty()
+            self._sync_slot_inspector()
+
     # ------------------------------------------------------------------
-    # Templates
+    # Gestión de Templates (.pnart)
     # ------------------------------------------------------------------
     def _select_tree_item_by_path(self, target_path: Optional[Path]) -> None:
         self.tpl_list.blockSignals(True)
@@ -572,7 +1383,6 @@ class ArtStudioWidget(QWidget):
                 self._set_template_editable(self.canvas.edit_mode and self._current_pnart_path is not None)
             return
 
-        # Detectar carpetas de agrupación (subdirectorios que NO contienen directamente un .pnart)
         folders: dict[str, list[Path]] = {}
         root_templates: list[Path] = []
         for entry in sorted(_TEMPLATES_DIR.iterdir(), key=lambda x: x.name.lower()):
@@ -609,7 +1419,11 @@ class ArtStudioWidget(QWidget):
             self._set_template_editable(self.canvas.edit_mode and keep is not None)
 
     def _on_new_folder(self) -> None:
-        name, ok = QInputDialog.getText(self, "Nueva Carpeta", "Nombre de la carpeta:")
+        name, ok = QInputDialog.getText(
+            self,
+            tr("art_studio.dlg.new_folder_title", "New Folder"),
+            tr("art_studio.dlg.new_folder_prompt", "Folder name:"),
+        )
         if not ok or not name.strip():
             return
         (_TEMPLATES_DIR / name.strip()).mkdir(parents=True, exist_ok=True)
@@ -643,12 +1457,7 @@ class ArtStudioWidget(QWidget):
         moved_pnart = dst_tpl_dir / src_pnart.name
         if moved_pnart.is_file():
             tpl = ArtTemplate.load_json(moved_pnart)
-            if tpl.template_image_path:
-                img_name = Path(tpl.template_image_path).name
-                cand = dst_tpl_dir / img_name
-                if cand.is_file():
-                    tpl.template_image_path = str(cand)
-                    tpl.save_json(moved_pnart)
+            tpl.save_json(moved_pnart)
         self.refresh_templates_list()
 
     def _on_tpl_context_menu(self, pos) -> None:
@@ -660,15 +1469,19 @@ class ArtStudioWidget(QWidget):
             return
         pnart_path = data[1]
         menu = QMenu(self)
-        act_root = menu.addAction("Mover a raíz")
+        act_dup = menu.addAction(tr("art_studio.ctx.duplicate", "⧉ Duplicate Template"))
+        menu.addSeparator()
+        act_root = menu.addAction(tr("art_studio.ctx.move_root", "Move to root"))
         folders = []
         if _TEMPLATES_DIR.is_dir():
             for e in sorted(_TEMPLATES_DIR.iterdir(), key=lambda x: x.name.lower()):
                 if e.is_dir() and not list(e.glob("*.pnart")):
                     folders.append(e.name)
-        folder_acts = {menu.addAction(f"Mover a 📁 {f}"): f for f in folders}
+        folder_acts = {menu.addAction(tr("art_studio.ctx.move_folder", "Move to 📁 {folder}", folder=f)): f for f in folders}
         chosen = menu.exec(self.tpl_list.viewport().mapToGlobal(pos))
-        if chosen == act_root:
+        if chosen == act_dup:
+            self._on_duplicate_template()
+        elif chosen == act_root:
             self._move_template_to_folder(pnart_path, "")
         elif chosen in folder_acts:
             self._move_template_to_folder(pnart_path, folder_acts[chosen])
@@ -688,11 +1501,21 @@ class ArtStudioWidget(QWidget):
         self.grp_tpl.setEnabled(editable)
         self.grp_slots.setEnabled(editable)
         self.btn_import_tpl.setEnabled(editable)
-        self.chk_guides.setEnabled(editable)
-        self.btn_undo.setEnabled(editable)
-        self.btn_redo.setEnabled(editable)
+        self.align_bar_widget.setEnabled(editable)
+        for w in (
+            self.btn_tool_vertex,
+            self.btn_tool_bbox,
+            self.btn_tool_pan_inner,
+            self.btn_tool_wand,
+            self.chk_snap,
+            self.chk_guides,
+            self.btn_undo,
+            self.btn_redo,
+        ):
+            w.setEnabled(editable)
         self.btn_save_tpl.setEnabled(editable and self._is_dirty)
         self.btn_edit_tpl.setEnabled((not editable) and has_tree_sel)
+        self.btn_dup_tpl.setEnabled(has_active_tpl)
         self.btn_del_tpl.setEnabled(has_tree_sel or has_active_tpl)
         self.canvas.update()
 
@@ -719,7 +1542,6 @@ class ArtStudioWidget(QWidget):
             self._sync_ui_from_template()
             self._set_template_editable(False)
             return
-        # Es un template: si ya es el mismo que se está editando activamente, no salir de edición por un clic accidental
         path = data[1]
         if (
             self.canvas.edit_mode
@@ -733,7 +1555,11 @@ class ArtStudioWidget(QWidget):
         self._on_load_selected_template(item)
 
     def _on_new_template(self) -> None:
-        name, ok = QInputDialog.getText(self, "Nuevo Template", "Nombre del template:")
+        name, ok = QInputDialog.getText(
+            self,
+            tr("art_studio.dlg.new_tpl_title", "New Template"),
+            tr("art_studio.dlg.new_tpl_prompt", "Template name:"),
+        )
         if not ok or not name.strip():
             return
         clean_name = name.strip()
@@ -751,11 +1577,47 @@ class ArtStudioWidget(QWidget):
         self._sync_ui_from_template()
         self._set_template_editable(True)
 
+    def _on_duplicate_template(self) -> None:
+        if self._current_pnart_path is None or not self._current_pnart_path.is_file():
+            return
+        src_dir = self._current_pnart_path.parent
+        default_name = f"{src_dir.name} Copy"
+        new_name, ok = QInputDialog.getText(
+            self,
+            tr("art_studio.dlg.dup_tpl_title", "Duplicate Template"),
+            tr("art_studio.dlg.new_tpl_prompt", "Template name:"),
+            text=default_name,
+        )
+        if not ok or not new_name.strip():
+            return
+        clean = new_name.strip()
+        dst_dir = src_dir.parent / clean
+        if dst_dir.exists():
+            QMessageBox.warning(self, "Art Studio", tr("art_studio.msg.tpl_exists", "A template with that name already exists."))
+            return
+        shutil.copytree(src_dir, dst_dir)
+        old_pnart = dst_dir / self._current_pnart_path.name
+        new_pnart = dst_dir / f"{clean}.pnart"
+        if old_pnart.is_file() and old_pnart != new_pnart:
+            old_pnart.rename(new_pnart)
+        tpl = ArtTemplate.load_json(new_pnart)
+        tpl.name = clean
+        tpl.save_json(new_pnart)
+        self._current_pnart_path = new_pnart
+        self._is_dirty = False
+        self.canvas.set_template(tpl)
+        self.refresh_templates_list()
+        self._sync_ui_from_template()
+        self._set_template_editable(True)
+
     def _on_import_template_png(self) -> None:
         if not self.canvas.edit_mode:
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Importar imagen de Template", "", "Imágenes (*.png *.webp *.jpg *.jpeg)"
+            self,
+            tr("art_studio.dlg.import_tpl_img", "Import Template Image"),
+            "",
+            "Images (*.png *.webp *.jpg *.jpeg)",
         )
         if path:
             self._load_template_image(path)
@@ -772,6 +1634,8 @@ class ArtStudioWidget(QWidget):
         tpl.canvas_width = w
         tpl.canvas_height = h
         tpl.template_image_path = path
+        tpl.template_visible = True
+        self.canvas.invalidate_render_cache()
         self.canvas.fit_to_view()
         self._mark_dirty()
         self._sync_ui_from_template()
@@ -786,7 +1650,12 @@ class ArtStudioWidget(QWidget):
             return
         if data[0] == "folder":
             old_name = data[1]
-            new_name, ok = QInputDialog.getText(self, "Renombrar Carpeta", "Nuevo nombre:", text=old_name)
+            new_name, ok = QInputDialog.getText(
+                self,
+                tr("art_studio.dlg.rename_folder", "Rename Folder"),
+                tr("art_studio.dlg.new_folder_prompt", "Folder name:"),
+                text=old_name,
+            )
             if ok and new_name.strip() and new_name.strip() != old_name:
                 old_dir = _TEMPLATES_DIR / old_name
                 new_dir = _TEMPLATES_DIR / new_name.strip()
@@ -809,9 +1678,7 @@ class ArtStudioWidget(QWidget):
                     old_pnart = new_tpl_dir / self._current_pnart_path.name
                     if old_pnart.is_file():
                         old_pnart.unlink()
-                    tpl_dir = new_tpl_dir
-                else:
-                    tpl_dir = new_tpl_dir
+                tpl_dir = new_tpl_dir
             else:
                 tpl_dir = old_tpl_dir
         else:
@@ -820,6 +1687,9 @@ class ArtStudioWidget(QWidget):
             tpl_dir = base_dir / name
             tpl_dir.mkdir(parents=True, exist_ok=True)
 
+        tpl_dir.mkdir(parents=True, exist_ok=True)
+
+        # Copiar imagen base del template dentro del paquete .pnart para portabilidad total
         src_img = self.canvas.template.template_image_path
         if src_img and os.path.isfile(src_img):
             ext = Path(src_img).suffix or ".png"
@@ -827,12 +1697,31 @@ class ArtStudioWidget(QWidget):
             if Path(src_img).resolve() != dst_img.resolve():
                 shutil.copy2(src_img, dst_img)
             self.canvas.template.template_image_path = str(dst_img)
+
+        # Copiar stickers y fuentes personalizadas dentro del paquete .pnart
+        for slot in self.canvas.template.slots:
+            if slot.shape == "sticker" and slot.sticker_image_path and os.path.isfile(slot.sticker_image_path):
+                sext = Path(slot.sticker_image_path).suffix or ".png"
+                dst_st = tpl_dir / f"sticker_{slot.id}{sext}"
+                if Path(slot.sticker_image_path).resolve() != dst_st.resolve():
+                    shutil.copy2(slot.sticker_image_path, dst_st)
+                slot.sticker_image_path = str(dst_st)
+            if slot.shape == "text" and slot.font_file and os.path.isfile(slot.font_file):
+                dst_ff = tpl_dir / Path(slot.font_file).name
+                if Path(slot.font_file).resolve() != dst_ff.resolve():
+                    shutil.copy2(slot.font_file, dst_ff)
+                slot.font_file = str(dst_ff)
+
         out = self.canvas.template.save_json(tpl_dir / f"{name}.pnart")
         self._current_pnart_path = out
         self._is_dirty = False
         self.refresh_templates_list()
         self._set_template_editable(False)
-        QMessageBox.information(self, "Art Studio", f"Template guardado en:\n{out}")
+        QMessageBox.information(
+            self,
+            "Art Studio",
+            tr("art_studio.msg.saved", "Template saved at:\n{path}", path=str(out)),
+        )
 
     def _on_load_selected_template(self, item: QTreeWidgetItem, _col: int = 0) -> None:
         data = item.data(0, Qt.ItemDataRole.UserRole)
@@ -848,7 +1737,11 @@ class ArtStudioWidget(QWidget):
                 self._sync_ui_from_template()
                 self._set_template_editable(False)
             except Exception as exc:
-                QMessageBox.warning(self, "Art Studio", f"No se pudo cargar el template:\n{exc}")
+                QMessageBox.warning(
+                    self,
+                    "Art Studio",
+                    tr("art_studio.msg.load_error", "Could not load template:\n{error}", error=str(exc)),
+                )
 
     def _on_gen_select_template(self, item: QTreeWidgetItem, _col: int = 0) -> None:
         data = item.data(0, Qt.ItemDataRole.UserRole)
@@ -859,9 +1752,16 @@ class ArtStudioWidget(QWidget):
             try:
                 tpl = ArtTemplate.load_json(path)
                 self.gen_canvas.set_template(tpl)
+                self.chk_gen_autotrim.setChecked(bool(tpl.auto_trim))
+                self._rebuild_gen_zone_mappings()
+                self._apply_gen_preview_for_current_game()
                 self._sync_gen_inspector()
             except Exception as exc:
-                QMessageBox.warning(self, "Art Studio", f"No se pudo cargar el template:\n{exc}")
+                QMessageBox.warning(
+                    self,
+                    "Art Studio",
+                    tr("art_studio.msg.load_error", "Could not load template:\n{error}", error=str(exc)),
+                )
 
     def _on_delete_template(self) -> None:
         item = self.tpl_list.currentItem()
@@ -900,23 +1800,66 @@ class ArtStudioWidget(QWidget):
             self._set_template_editable(False)
 
     # ------------------------------------------------------------------
-    # Slots & Capas estilo Photoshop
+    # Creación y Edición de Capas (Vector, Disco, Sticker, Texto)
     # ------------------------------------------------------------------
+    def _next_top_z(self) -> int:
+        tpl = self.canvas.template
+        vals = [int(tpl.template_z_index)] + [int(s.z_index) for s in tpl.slots]
+        return max(vals, default=0) + 10
+
     def _add_slot(self, shape: str) -> None:
-        self.canvas.push_undo()
-        cw, ch = self.canvas.template.canvas_width, self.canvas.template.canvas_height
-        idx = len(self.canvas.template.slots) + 1
-        if shape == "disc":
+        cw, ch = float(self.canvas.template.canvas_width), float(self.canvas.template.canvas_height)
+        idx = sum(1 for s in self.canvas.template.slots if s.shape == shape) + 1
+
+        if shape == "sticker":
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                tr("art_studio.dlg.pick_sticker", "Select Overlay / Sticker Image"),
+                "",
+                "Images (*.png *.webp *.jpg *.jpeg *.bmp)",
+            )
+            if not path:
+                return
+            self.canvas.push_undo()
+            sz = QImageReader(path).size()
+            iw, ih = (float(sz.width()), float(sz.height())) if sz.isValid() else (cw * 0.4, ch * 0.4)
+            scale = min(1.0, (cw * 0.85) / max(1.0, iw), (ch * 0.85) / max(1.0, ih))
+            dw, dh = iw * scale, ih * scale
+            x0, y0 = round((cw - dw) * 0.5, 1), round((ch - dh) * 0.5, 1)
             slot = ArtSlot(
-                name=f"Disco {idx}",
+                name=Path(path).stem or f"Sticker {idx}",
+                shape="sticker",
+                points=[[x0, y0], [round(x0 + dw, 1), y0], [round(x0 + dw, 1), round(y0 + dh, 1)], [x0, round(y0 + dh, 1)]],
+                fit_mode="stretch",
+                sticker_image_path=path,
+                z_index=self._next_top_z(),
+            )
+        elif shape == "text":
+            self.canvas.push_undo()
+            tw, th = cw * 0.72, max(80.0, ch * 0.14)
+            x0, y0 = round((cw - tw) * 0.5, 1), round(ch * 0.80 - th * 0.5, 1)
+            slot = ArtSlot(
+                name=f"{tr('art_studio.shape.text', 'Text')} {idx}",
+                shape="text",
+                points=[[x0, y0], [round(x0 + tw, 1), y0], [round(x0 + tw, 1), round(y0 + th, 1)], [x0, round(y0 + th, 1)]],
+                text_content="{title}",
+                font_size=max(24, int(round(min(cw, ch) * 0.065))),
+                z_index=self._next_top_z(),
+            )
+        elif shape == "disc":
+            self.canvas.push_undo()
+            slot = ArtSlot(
+                name=f"{tr('art_studio.shape.disc', 'Disc')} {idx}",
                 shape="disc",
                 points=[[round(cw / 2.0, 1), round(ch / 2.0, 1)]],
                 outer_radius=round(min(cw, ch) * 0.42, 1),
                 inner_radius=round(min(cw, ch) * 0.08, 1),
+                z_index=max(0, self.canvas.template.template_z_index - 5),
             )
         else:
+            self.canvas.push_undo()
             slot = ArtSlot(
-                name=f"Vector {idx}",
+                name=f"{tr('art_studio.shape.vector', 'Vector')} {idx}",
                 shape="vector",
                 points=[
                     [round(cw * 0.2, 1), round(ch * 0.2, 1)],
@@ -927,17 +1870,49 @@ class ArtStudioWidget(QWidget):
                 corner_radius=0.0,
                 corner_radii=[0.0, 0.0, 0.0, 0.0],
                 uniform_corners=True,
+                z_index=max(0, self.canvas.template.template_z_index - 5),
             )
+
         self.canvas.template.slots.append(slot)
         self.canvas.selected_slot_id = slot.id
+        self.canvas.selected_corner_indices.clear()
+        self.canvas.invalidate_render_cache(slot.id)
+        self._mark_dirty()
+        self._sync_ui_from_template()
+        self.canvas.update()
+
+    def _duplicate_slot_by_id(self, sid: str) -> None:
+        s = self.canvas._find_slot(sid)
+        if s is None:
+            return
+        self.canvas.push_undo()
+        clone = s.clone_with_new_id(offset_px=20.0)
+        clone.z_index = s.z_index + 5
+        self.canvas.template.slots.append(clone)
+        self.canvas.selected_slot_id = clone.id
         self.canvas.selected_corner_indices.clear()
         self._mark_dirty()
         self._sync_ui_from_template()
         self.canvas.update()
 
+    def _toggle_template_visibility(self, visible: bool) -> None:
+        self.canvas.template.template_visible = bool(visible)
+        self._mark_dirty()
+        self._sync_ui_from_template()
+        self.canvas.update()
+
+    def _toggle_slot_visibility(self, sid: str, visible: bool) -> None:
+        s = self.canvas._find_slot(sid)
+        if s is not None:
+            s.visible = bool(visible)
+            self._mark_dirty()
+            self._sync_ui_from_template()
+            self.canvas.update()
+
     def _delete_template_image(self) -> None:
         self.canvas.push_undo()
         self.canvas.template.template_image_path = ""
+        self.canvas.invalidate_render_cache()
         self._mark_dirty()
         self._sync_ui_from_template()
         self.canvas.update()
@@ -947,6 +1922,7 @@ class ArtStudioWidget(QWidget):
         if s is not None:
             self.canvas.push_undo()
             s.sample_image_path = ""
+            self.canvas.invalidate_render_cache(sid)
             self._mark_dirty()
             self._sync_ui_from_template()
             self.canvas.update()
@@ -954,6 +1930,7 @@ class ArtStudioWidget(QWidget):
     def _delete_slot_by_id(self, sid: str) -> None:
         self.canvas.push_undo()
         self.canvas.template.slots = [s for s in self.canvas.template.slots if s.id != sid]
+        self.canvas.invalidate_render_cache(sid)
         self.canvas.selected_slot_id = self.canvas.template.slots[0].id if self.canvas.template.slots else None
         self.canvas.selected_corner_indices.clear()
         self._mark_dirty()
@@ -970,17 +1947,27 @@ class ArtStudioWidget(QWidget):
 
     def _on_load_slot_image(self, target_canvas: ArtStudioCanvas) -> None:
         slot = target_canvas._find_slot(target_canvas.selected_slot_id)
-        if slot is None:
+        if slot is None or slot.shape == "text":
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Seleccionar imagen para la zona", "", "Imágenes (*.png *.jpg *.jpeg *.webp *.bmp)"
+            self,
+            tr("art_studio.dlg.pick_zone_img", "Select Image for Layer"),
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
         )
         if path:
-            target_canvas.push_undo()
-            slot.sample_image_path = path
             if target_canvas is self.canvas:
+                target_canvas.push_undo()
+                if slot.shape == "sticker":
+                    slot.sticker_image_path = path
+                else:
+                    slot.sample_image_path = path
                 self._mark_dirty()
                 self._sync_ui_from_template()
+            else:
+                target_canvas.slot_image_overrides[slot.id] = path
+                self._sync_gen_inspector()
+            target_canvas.invalidate_render_cache(slot.id)
             target_canvas.update()
 
     def _on_canvas_slot_selected(self, slot_id: str) -> None:
@@ -999,9 +1986,9 @@ class ArtStudioWidget(QWidget):
 
     def _layered_items(self) -> list[tuple[str, str]]:
         tpl = self.canvas.template
-        items: list[tuple[int, str, str]] = [
-            (int(tpl.template_z_index), "template", "__template__")
-        ]
+        items: list[tuple[int, str, str]] = []
+        if tpl.template_image_path:
+            items.append((int(tpl.template_z_index), "template", "__template__"))
         for s in tpl.slots:
             items.append((int(s.z_index), "slot", s.id))
         items.sort(key=lambda x: x[0], reverse=True)
@@ -1031,9 +2018,10 @@ class ArtStudioWidget(QWidget):
         self.canvas.update()
 
     def _on_gen_slot_row_changed(self, row: int) -> None:
-        if self._syncing_ui or row < 0 or row >= len(self.gen_canvas.template.slots):
+        media_slots = [s for s in self.gen_canvas.template.slots if s.is_media_zone]
+        if self._syncing_ui or row < 0 or row >= len(media_slots):
             return
-        self.gen_canvas.selected_slot_id = self.gen_canvas.template.slots[row].id
+        self.gen_canvas.selected_slot_id = media_slots[row].id
         self._sync_gen_inspector()
         self.gen_canvas.update()
 
@@ -1051,32 +2039,60 @@ class ArtStudioWidget(QWidget):
         self._sync_slot_inspector()
         self.canvas.update()
 
+    # ------------------------------------------------------------------
+    # Sincronización del Inspector de Crear Template
+    # ------------------------------------------------------------------
     def _sync_ui_from_template(self) -> None:
         self._syncing_ui = True
         try:
             tpl = self.canvas.template
             self.ed_tpl_name.setText(tpl.name)
+            self.sp_canvas_w.setValue(max(32, int(tpl.canvas_width)))
+            self.sp_canvas_h.setValue(max(32, int(tpl.canvas_height)))
+            self.cb_canvas_preset.setCurrentIndex(0)
+            for idx_p in range(1, self.cb_canvas_preset.count()):
+                pdata = self.cb_canvas_preset.itemData(idx_p)
+                if pdata == (int(tpl.canvas_width), int(tpl.canvas_height)):
+                    self.cb_canvas_preset.setCurrentIndex(idx_p)
+                    break
+
+            if tpl.background_color and QColor(tpl.background_color).isValid():
+                self.btn_bg_color.setText(tpl.background_color.upper())
+                self.btn_bg_color.setStyleSheet(_color_btn_style(tpl.background_color))
+            else:
+                self.btn_bg_color.setText(tr("art_studio.bg_transparent", "Transparent"))
+                self.btn_bg_color.setStyleSheet("")
+
+            self.chk_auto_trim.setChecked(bool(tpl.auto_trim))
             self.cb_tpl_blend.setCurrentText(tpl.template_blend_mode)
+            self.sp_tpl_opacity.setValue(float(tpl.template_opacity))
 
             self.slot_list.clear()
             sel_row = -1
+            shape_icons = {"vector": "📐", "disc": "💿", "sticker": "🖼️", "text": "🔤"}
             for i, (kind, ident) in enumerate(self._layered_items()):
                 if kind == "template":
-                    if not tpl.template_image_path:
-                        continue
                     it = QListWidgetItem()
                     it.setData(Qt.ItemDataRole.UserRole, ("template", "__template__"))
                     self.slot_list.addItem(it)
                     row_w = QWidget()
                     row_w.setMinimumHeight(30)
                     row_l = QHBoxLayout(row_w)
-                    row_l.setContentsMargins(6, 2, 4, 2)
-                    row_l.setSpacing(4)
+                    row_l.setContentsMargins(4, 2, 4, 2)
+                    row_l.setSpacing(3)
+
+                    btn_vis_t = QPushButton("👁" if tpl.template_visible else "🚫")
+                    btn_vis_t.setCheckable(True)
+                    btn_vis_t.setChecked(tpl.template_visible)
+                    btn_vis_t.setFixedSize(26, 24)
+                    btn_vis_t.setStyleSheet("padding: 0px; font-size: 12px;")
+                    btn_vis_t.toggled.connect(self._toggle_template_visibility)
+                    row_l.addWidget(btn_vis_t)
+
                     row_l.addWidget(QLabel("🖼️ Template PNG"), 1)
                     btn_del_tpl = QPushButton("🗑")
                     btn_del_tpl.setFixedSize(26, 24)
-                    btn_del_tpl.setStyleSheet("padding: 0px; font-size: 13px;")
-                    btn_del_tpl.setToolTip("Quitar imagen del template")
+                    btn_del_tpl.setStyleSheet("padding: 0px; font-size: 12px;")
                     btn_del_tpl.clicked.connect(self._delete_template_image)
                     row_l.addWidget(btn_del_tpl)
                     it.setSizeHint(QSize(0, 32))
@@ -1091,29 +2107,50 @@ class ArtStudioWidget(QWidget):
                     row_w = QWidget()
                     row_w.setMinimumHeight(30)
                     row_l = QHBoxLayout(row_w)
-                    row_l.setContentsMargins(6, 2, 4, 2)
-                    row_l.setSpacing(4)
-                    lbl = QLabel(f"{s.name} ({shape_display_name(s.shape)})")
+                    row_l.setContentsMargins(4, 2, 4, 2)
+                    row_l.setSpacing(3)
+
+                    btn_vis = QPushButton("👁" if s.visible else "🚫")
+                    btn_vis.setCheckable(True)
+                    btn_vis.setChecked(s.visible)
+                    btn_vis.setFixedSize(26, 24)
+                    btn_vis.setStyleSheet("padding: 0px; font-size: 12px;")
+                    btn_vis.toggled.connect(lambda chk, sid=s.id: self._toggle_slot_visibility(sid, chk))
+                    row_l.addWidget(btn_vis)
+
+                    ic = shape_icons.get(s.shape, "📐")
+                    lbl = QLabel(f"{ic} {s.name}")
+                    if not s.visible:
+                        lbl.setStyleSheet("color: #64748b;")
+                    row_l.addWidget(lbl, 1)
+
+                    if s.is_media_zone and s.sample_image_path:
+                        btn_clear_img = QPushButton("🖼✕")
+                        btn_clear_img.setFixedSize(28, 24)
+                        btn_clear_img.setStyleSheet("padding: 0px; font-size: 10px;")
+                        btn_clear_img.setToolTip(Path(s.sample_image_path).name)
+                        btn_clear_img.clicked.connect(lambda _=False, sid=s.id: self._clear_slot_sample_image(sid))
+                        row_l.addWidget(btn_clear_img)
+
+                    btn_dup = QPushButton("⧉")
+                    btn_dup.setFixedSize(25, 24)
+                    btn_dup.setStyleSheet("padding: 0px; font-size: 12px;")
+                    btn_dup.setToolTip(tr("art_studio.dup_layer_tip", "Duplicate layer"))
+                    btn_dup.clicked.connect(lambda _=False, sid=s.id: self._duplicate_slot_by_id(sid))
+
                     btn_lock = QPushButton("🔒" if s.locked else "🔓")
                     btn_lock.setCheckable(True)
                     btn_lock.setChecked(s.locked)
-                    btn_lock.setFixedSize(26, 24)
-                    btn_lock.setStyleSheet("padding: 0px; font-size: 13px;")
-                    btn_lock.setToolTip("Bloquear / desbloquear esquinas")
+                    btn_lock.setFixedSize(25, 24)
+                    btn_lock.setStyleSheet("padding: 0px; font-size: 12px;")
                     btn_lock.toggled.connect(lambda chk, sid=s.id: self._toggle_slot_lock(sid, chk))
+
                     btn_del = QPushButton("🗑")
-                    btn_del.setFixedSize(26, 24)
-                    btn_del.setStyleSheet("padding: 0px; font-size: 13px;")
-                    btn_del.setToolTip("Eliminar capa")
+                    btn_del.setFixedSize(25, 24)
+                    btn_del.setStyleSheet("padding: 0px; font-size: 12px;")
                     btn_del.clicked.connect(lambda _=False, sid=s.id: self._delete_slot_by_id(sid))
-                    row_l.addWidget(lbl, 1)
-                    if s.sample_image_path:
-                        btn_clear_img = QPushButton("🖼✕")
-                        btn_clear_img.setFixedSize(30, 24)
-                        btn_clear_img.setStyleSheet("padding: 0px; font-size: 11px;")
-                        btn_clear_img.setToolTip(f"Quitar imagen de prueba ({Path(s.sample_image_path).name})")
-                        btn_clear_img.clicked.connect(lambda _=False, sid=s.id: self._clear_slot_sample_image(sid))
-                        row_l.addWidget(btn_clear_img)
+
+                    row_l.addWidget(btn_dup)
                     row_l.addWidget(btn_lock)
                     row_l.addWidget(btn_del)
                     it.setSizeHint(QSize(0, 32))
@@ -1147,10 +2184,7 @@ class ArtStudioWidget(QWidget):
             btn = QPushButton(f"E{idx + 1}: {r_val:.0f}px")
             btn.setCheckable(True)
             btn.setChecked(idx in valid_sel)
-            btn.setMinimumHeight(28)
-            btn.setToolTip(
-                f"Esquina {idx + 1} — Redondeo actual: {r_val:.1f} px (también seleccionable con Clic / Ctrl+Clic en el lienzo)"
-            )
+            btn.setMinimumHeight(26)
             btn.setStyleSheet(
                 "QPushButton { padding: 2px 6px; font-size: 11px; border-radius: 4px; } "
                 "QPushButton:checked { background-color: #ca8a04; color: #0f172a; font-weight: bold; border: 1px solid #facc15; }"
@@ -1160,9 +2194,396 @@ class ArtStudioWidget(QWidget):
 
         if valid_sel:
             sel_txt = ", ".join(str(i + 1) for i in sorted(valid_sel))
-            self.lbl_corner_target.setText(f"Editando esquina(s): {sel_txt}")
+            self.lbl_corner_target.setText(tr("art_studio.editing_corners", "Editing corner(s): {corners}", corners=sel_txt))
         else:
-            self.lbl_corner_target.setText("Ninguna seleccionada (elegí abajo o en el lienzo):")
+            self.lbl_corner_target.setText(tr("art_studio.no_corner_sel", "No corner selected (pick below or click on canvas):"))
+
+    def _sync_slot_inspector(self) -> None:
+        self._syncing_ui = True
+        try:
+            slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+            enabled = slot is not None
+            self.prop_tabs.setEnabled(enabled)
+            if slot is None:
+                self.ed_slot_name.setText("")
+                self.disc_props_widget.setVisible(False)
+                self.text_props_widget.setVisible(False)
+                self.vec_props_widget.setVisible(False)
+                self.inner_frame_group.setVisible(False)
+                return
+
+            is_disc = slot.shape == "disc"
+            is_text = slot.shape == "text"
+            is_vec_or_quad = not is_disc
+
+            self.ed_slot_name.setText(slot.name)
+            self.cb_slot_blend.setCurrentText(slot.blend_mode)
+            self.sp_slot_opacity.setValue(slot.opacity)
+            self.chk_tpl_alpha.setChecked(slot.use_template_alpha_mask)
+
+            b_idx = self.cb_slot_binding.findData(slot.media_binding or "")
+            self.cb_slot_binding.setCurrentIndex(max(0, b_idx))
+            self.cb_slot_binding.setEnabled(slot.is_media_zone)
+
+            # Reencuadre interno
+            self.inner_frame_group.setVisible(not is_text)
+            if not is_text:
+                self.cb_slot_fit.setCurrentText(slot.fit_mode)
+                self.sp_slot_zoom.setValue(slot.inner_zoom)
+                self.sp_slot_off_x.setValue(slot.inner_offset_x)
+                self.sp_slot_off_y.setValue(slot.inner_offset_y)
+                self.sp_slot_irot.setValue(slot.inner_rotation)
+                self.btn_load_sample_img.setText(
+                    tr("art_studio.btn_change_sticker", "🖼️ Change Overlay Image...")
+                    if slot.shape == "sticker"
+                    else tr("art_studio.btn_sample_img", "🖼️ Sample Image...")
+                )
+
+            # Disco
+            self.disc_props_widget.setVisible(is_disc)
+            if is_disc and slot.points:
+                self.sp_disc_cx.setValue(float(slot.points[0][0]))
+                self.sp_disc_cy.setValue(float(slot.points[0][1]))
+                self.sp_disc_rout.setValue(float(slot.outer_radius))
+                self.sp_disc_rin.setValue(float(slot.inner_radius))
+
+            # Texto
+            self.text_props_widget.setVisible(is_text)
+            if is_text:
+                self.ed_text_content.setText(slot.text_content)
+                fam = load_custom_font_family(slot.font_file) or slot.font_family
+                if fam:
+                    self.cb_font_family.setCurrentText(fam)
+                self.sp_font_size.setValue(int(slot.font_size))
+                self.chk_font_bold.setChecked(bool(slot.font_bold))
+                self.chk_font_italic.setChecked(bool(slot.font_italic))
+                al_idx = self.cb_text_align.findData(slot.text_align or "center")
+                self.cb_text_align.setCurrentIndex(max(0, al_idx))
+
+                for btn_c, col_val in (
+                    (self.btn_text_color, slot.text_color),
+                    (self.btn_text_color2, slot.text_color2),
+                    (self.btn_text_outline_color, slot.text_outline_color),
+                ):
+                    btn_c.setText(col_val.upper())
+                    btn_c.setStyleSheet(_color_btn_style(col_val))
+                self.chk_text_grad.setChecked(bool(slot.text_gradient_enabled))
+                self.btn_text_color2.setEnabled(bool(slot.text_gradient_enabled))
+                self.sp_text_outline_w.setValue(float(slot.text_outline_width))
+
+            # Esquinas y Redondeo (Vector / Sticker / Texto)
+            self.vec_props_widget.setVisible(is_vec_or_quad)
+            if is_vec_or_quad:
+                sel_corners = sorted(i for i in self.canvas.selected_corner_indices if 0 <= i < len(slot.points))
+                has_v_sel = bool(sel_corners)
+                self.sp_vertex_x.setEnabled(has_v_sel)
+                self.sp_vertex_y.setEnabled(has_v_sel)
+                if has_v_sel:
+                    v0 = slot.points[sel_corners[0]]
+                    self.sp_vertex_x.setValue(float(v0[0]))
+                    self.sp_vertex_y.setValue(float(v0[1]))
+                elif slot.points:
+                    self.sp_vertex_x.setValue(float(slot.points[0][0]))
+                    self.sp_vertex_y.setValue(float(slot.points[0][1]))
+
+                can_round = slot.shape in ("vector", "sticker")
+                self.sp_vertex_count.setEnabled(slot.shape == "vector")
+                self.sp_vertex_count.setValue(max(3, len(slot.points)))
+                self.chk_uniform_corners.setVisible(can_round)
+                self.sp_corner_radius.setEnabled(can_round)
+
+                radii = slot.ensure_corner_radii()
+                self.chk_uniform_corners.setChecked(slot.uniform_corners)
+                self.corner_sel_widget.setVisible(can_round and (not slot.uniform_corners))
+                self._rebuild_corner_chips(slot if can_round else None)
+                if slot.uniform_corners:
+                    self.sp_corner_radius.setValue(radii[0] if radii else slot.corner_radius)
+                else:
+                    self.sp_corner_radius.setEnabled(can_round and bool(sel_corners))
+                    self.sp_corner_radius.setValue(radii[sel_corners[0]] if sel_corners else 0.0)
+
+            # Sub-pestaña 2: Estilos y Ajustes de Color
+            self.chk_shadow.setChecked(bool(slot.shadow_enabled))
+            self.btn_shadow_color.setText(slot.shadow_color.upper())
+            self.btn_shadow_color.setStyleSheet(_color_btn_style(slot.shadow_color))
+            self.sp_shadow_opacity.setValue(float(slot.shadow_opacity))
+            self.sp_shadow_ox.setValue(float(slot.shadow_offset_x))
+            self.sp_shadow_oy.setValue(float(slot.shadow_offset_y))
+            self.sp_shadow_blur.setValue(float(slot.shadow_blur))
+
+            self.chk_stroke.setChecked(bool(slot.stroke_enabled))
+            self.btn_stroke_color.setText(slot.stroke_color.upper())
+            self.btn_stroke_color.setStyleSheet(_color_btn_style(slot.stroke_color))
+            self.sp_stroke_width.setValue(float(slot.stroke_width))
+            self.sp_stroke_opacity.setValue(float(slot.stroke_opacity))
+
+            self.chk_glow.setChecked(bool(slot.glow_enabled))
+            self.btn_glow_color.setText(slot.glow_color.upper())
+            self.btn_glow_color.setStyleSheet(_color_btn_style(slot.glow_color))
+            self.sp_glow_blur.setValue(float(slot.glow_blur))
+            self.sp_glow_opacity.setValue(float(slot.glow_opacity))
+
+            self.grp_color_adj.setEnabled(not is_text)
+            self.sp_adj_bright.setValue(float(slot.adj_brightness))
+            self.sp_adj_contrast.setValue(float(slot.adj_contrast))
+            self.sp_adj_sat.setValue(float(slot.adj_saturation))
+            self.sp_adj_blur.setValue(float(slot.adj_blur))
+        finally:
+            self._syncing_ui = False
+
+    # ------------------------------------------------------------------
+    # Handlers de Propiedades (Lienzo, Geometría, Texto, Estilos y Color)
+    # ------------------------------------------------------------------
+    def _on_canvas_preset_chosen(self, idx: int) -> None:
+        if self._syncing_ui or idx <= 0:
+            return
+        data = self.cb_canvas_preset.itemData(idx)
+        if isinstance(data, tuple) and len(data) == 2:
+            self._resize_canvas_to(int(data[0]), int(data[1]))
+
+    def _on_canvas_size_edited(self) -> None:
+        if self._syncing_ui:
+            return
+        self._resize_canvas_to(self.sp_canvas_w.value(), self.sp_canvas_h.value())
+
+    def _resize_canvas_to(self, new_w: int, new_h: int) -> None:
+        tpl = self.canvas.template
+        old_w, old_h = max(1, int(tpl.canvas_width)), max(1, int(tpl.canvas_height))
+        if new_w == old_w and new_h == old_h:
+            return
+        self.canvas.push_undo()
+        sx, sy = new_w / float(old_w), new_h / float(old_h)
+        s_avg = (sx + sy) * 0.5
+        tpl.canvas_width = new_w
+        tpl.canvas_height = new_h
+        for s in tpl.slots:
+            s.points = [[round(p[0] * sx, 1), round(p[1] * sy, 1)] for p in s.points]
+            if s.shape == "disc":
+                s.outer_radius = round(s.outer_radius * s_avg, 1)
+                s.inner_radius = round(s.inner_radius * s_avg, 1)
+        self.canvas.invalidate_render_cache()
+        self.canvas.fit_to_view()
+        self._mark_dirty()
+        self._sync_ui_from_template()
+
+    def _on_pick_canvas_bg_color(self) -> None:
+        tpl = self.canvas.template
+        init = QColor(tpl.background_color) if (tpl.background_color and QColor(tpl.background_color).isValid()) else QColor("#0F172A")
+        chosen = QColorDialog.getColor(init, self, tr("art_studio.dlg.pick_bg", "Canvas Background Color"))
+        if chosen.isValid():
+            self.canvas.push_undo()
+            tpl.background_color = chosen.name().upper()
+            self._mark_dirty()
+            self._sync_ui_from_template()
+            self.canvas.update()
+
+    def _on_clear_canvas_bg_color(self) -> None:
+        if self.canvas.template.background_color:
+            self.canvas.push_undo()
+            self.canvas.template.background_color = ""
+            self._mark_dirty()
+            self._sync_ui_from_template()
+            self.canvas.update()
+
+    def _apply_tpl_props(self) -> None:
+        if self._syncing_ui:
+            return
+        tpl = self.canvas.template
+        tpl.name = self.ed_tpl_name.text().strip() or tpl.name
+        tpl.template_blend_mode = self.cb_tpl_blend.currentText()
+        tpl.template_opacity = float(self.sp_tpl_opacity.value())
+        tpl.auto_trim = self.chk_auto_trim.isChecked()
+        self._mark_dirty()
+        self.canvas.update()
+
+    def _apply_slot_props(self) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None:
+            return
+        new_name = self.ed_slot_name.text().strip() or slot.name
+        name_changed = new_name != slot.name
+        slot.name = new_name
+        slot.blend_mode = self.cb_slot_blend.currentText()
+        slot.opacity = float(self.sp_slot_opacity.value())
+        slot.use_template_alpha_mask = self.chk_tpl_alpha.isChecked()
+        if slot.is_media_zone:
+            slot.media_binding = str(self.cb_slot_binding.currentData() or "")
+        self.canvas.invalidate_render_cache(slot.id)
+        if name_changed:
+            self._sync_ui_from_template()
+        self._mark_dirty()
+        self.canvas.update()
+
+    def _apply_slot_inner_framing(self) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None:
+            return
+        slot.fit_mode = self.cb_slot_fit.currentText()
+        slot.inner_zoom = float(self.sp_slot_zoom.value())
+        slot.inner_offset_x = float(self.sp_slot_off_x.value())
+        slot.inner_offset_y = float(self.sp_slot_off_y.value())
+        slot.inner_rotation = float(self.sp_slot_irot.value())
+        self.canvas.invalidate_render_cache(slot.id)
+        self._mark_dirty()
+        self.canvas.update()
+
+    def _on_reset_slot_inner_framing(self) -> None:
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None:
+            return
+        self.canvas.push_undo()
+        slot.inner_zoom = 1.0
+        slot.inner_offset_x = 0.0
+        slot.inner_offset_y = 0.0
+        slot.inner_rotation = 0.0
+        self.canvas.invalidate_render_cache(slot.id)
+        self._mark_dirty()
+        self._sync_slot_inspector()
+        self.canvas.update()
+
+    def _on_disc_geom_changed(self) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None or slot.shape != "disc":
+            return
+        slot.points = [[round(self.sp_disc_cx.value(), 1), round(self.sp_disc_cy.value(), 1)]]
+        slot.outer_radius = max(10.0, round(self.sp_disc_rout.value(), 1))
+        slot.inner_radius = max(0.0, min(slot.outer_radius - 2.0, round(self.sp_disc_rin.value(), 1)))
+        self.canvas.invalidate_render_cache(slot.id)
+        self._mark_dirty()
+        self.canvas.update()
+
+    def _on_selected_vertex_xy_edited(self) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None or slot.shape == "disc":
+            return
+        targets = sorted(i for i in self.canvas.selected_corner_indices if 0 <= i < len(slot.points))
+        if not targets:
+            return
+        idx0 = targets[0]
+        slot.points[idx0] = [round(self.sp_vertex_x.value(), 1), round(self.sp_vertex_y.value(), 1)]
+        self.canvas.invalidate_render_cache(slot.id)
+        self._mark_dirty()
+        self.canvas.update()
+
+    def _on_insert_text_var(self, idx: int) -> None:
+        if idx <= 0:
+            return
+        tok = str(self.cb_text_vars.itemData(idx) or "")
+        self.cb_text_vars.setCurrentIndex(0)
+        if tok:
+            self.ed_text_content.setFocus()
+            self.ed_text_content.insert(tok)
+
+    def _on_pick_custom_font(self) -> None:
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None or slot.shape != "text":
+            return
+        start_dir = "Layouts/gtc-common/fonts" if os.path.isdir("Layouts/gtc-common/fonts") else ""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("art_studio.dlg.pick_font", "Select Font (.ttf / .otf)"),
+            start_dir,
+            "Fonts (*.ttf *.otf)",
+        )
+        if path:
+            fam = load_custom_font_family(path)
+            if fam:
+                self.canvas.push_undo()
+                slot.font_file = path
+                slot.font_family = fam
+                self.canvas.invalidate_render_cache(slot.id)
+                self._mark_dirty()
+                self._sync_slot_inspector()
+                self.canvas.update()
+
+    def _on_text_props_changed(self) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None or slot.shape != "text":
+            return
+        slot.text_content = self.ed_text_content.text()
+        chosen_fam = self.cb_font_family.currentText()
+        if chosen_fam and chosen_fam != load_custom_font_family(slot.font_file):
+            slot.font_file = ""
+        slot.font_family = chosen_fam or "Segoe UI"
+        slot.font_size = int(self.sp_font_size.value())
+        slot.font_bold = self.chk_font_bold.isChecked()
+        slot.font_italic = self.chk_font_italic.isChecked()
+        slot.text_align = str(self.cb_text_align.currentData() or "center")
+        slot.text_gradient_enabled = self.chk_text_grad.isChecked()
+        self.btn_text_color2.setEnabled(slot.text_gradient_enabled)
+        slot.text_outline_width = float(self.sp_text_outline_w.value())
+        self.canvas.invalidate_render_cache(slot.id)
+        self._mark_dirty()
+        self.canvas.update()
+
+    def _pick_slot_color(self, attr_name: str, btn: QPushButton) -> None:
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None:
+            return
+        cur_hex = str(getattr(slot, attr_name, "#FFFFFF") or "#FFFFFF")
+        chosen = QColorDialog.getColor(QColor(cur_hex), self, tr("art_studio.dlg.pick_color", "Select Color"))
+        if chosen.isValid():
+            self.canvas.push_undo()
+            hex_up = chosen.name().upper()
+            setattr(slot, attr_name, hex_up)
+            btn.setText(hex_up)
+            btn.setStyleSheet(_color_btn_style(hex_up))
+            self.canvas.invalidate_render_cache(slot.id)
+            self._mark_dirty()
+            self.canvas.update()
+
+    def _on_fx_props_changed(self) -> None:
+        if self._syncing_ui:
+            return
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None:
+            return
+        slot.shadow_enabled = self.chk_shadow.isChecked()
+        slot.shadow_opacity = float(self.sp_shadow_opacity.value())
+        slot.shadow_offset_x = float(self.sp_shadow_ox.value())
+        slot.shadow_offset_y = float(self.sp_shadow_oy.value())
+        slot.shadow_blur = float(self.sp_shadow_blur.value())
+
+        slot.stroke_enabled = self.chk_stroke.isChecked()
+        slot.stroke_width = float(self.sp_stroke_width.value())
+        slot.stroke_opacity = float(self.sp_stroke_opacity.value())
+
+        slot.glow_enabled = self.chk_glow.isChecked()
+        slot.glow_blur = float(self.sp_glow_blur.value())
+        slot.glow_opacity = float(self.sp_glow_opacity.value())
+
+        slot.adj_brightness = float(self.sp_adj_bright.value())
+        slot.adj_contrast = float(self.sp_adj_contrast.value())
+        slot.adj_saturation = float(self.sp_adj_sat.value())
+        slot.adj_blur = float(self.sp_adj_blur.value())
+
+        self.canvas.invalidate_render_cache(slot.id)
+        self._mark_dirty()
+        self.canvas.update()
+
+    def _on_reset_color_adjustments(self) -> None:
+        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
+        if slot is None:
+            return
+        self.canvas.push_undo()
+        slot.adj_brightness = 0.0
+        slot.adj_contrast = 0.0
+        slot.adj_saturation = 0.0
+        slot.adj_blur = 0.0
+        self.canvas.invalidate_render_cache(slot.id)
+        self._mark_dirty()
+        self._sync_slot_inspector()
+        self.canvas.update()
 
     def _on_corner_chip_toggled(self, corner_idx: int, checked: bool) -> None:
         if self._syncing_ui:
@@ -1191,11 +2612,12 @@ class ArtStudioWidget(QWidget):
         if self._syncing_ui:
             return
         slot = self.canvas._find_slot(self.canvas.selected_slot_id)
-        if slot is None or slot.shape == "disc" or count == len(slot.points):
+        if slot is None or slot.shape != "vector" or count == len(slot.points):
             return
         self.canvas.push_undo()
         slot.set_vertex_count(count)
         self.canvas.selected_corner_indices = {i for i in self.canvas.selected_corner_indices if i < len(slot.points)}
+        self.canvas.invalidate_render_cache(slot.id)
         self._mark_dirty()
         self._sync_slot_inspector()
         self.canvas.update()
@@ -1217,6 +2639,7 @@ class ArtStudioWidget(QWidget):
         else:
             self.canvas.selected_corner_indices.clear()
             slot.corner_radii = list(radii)
+        self.canvas.invalidate_render_cache(slot.id)
         self._mark_dirty()
         self._sync_slot_inspector()
         self.canvas.update()
@@ -1238,59 +2661,211 @@ class ArtStudioWidget(QWidget):
                 return
             for i in targets:
                 slot.corner_radii[i] = val
-            # Actualizar etiquetas de los chips sin reconstruir el foco del spinbox
             for idx in range(self.corner_chips_grid.count()):
                 item = self.corner_chips_grid.itemAt(idx)
                 w = item.widget() if item else None
                 if isinstance(w, QPushButton) and idx < len(slot.corner_radii):
                     w.setText(f"E{idx + 1}: {slot.corner_radii[idx]:.0f}px")
+        self.canvas.invalidate_render_cache(slot.id)
         self._mark_dirty()
         self.canvas.update()
 
-    def _sync_slot_inspector(self) -> None:
-        self._syncing_ui = True
-        try:
-            slot = self.canvas._find_slot(self.canvas.selected_slot_id)
-            enabled = slot is not None
-            for w in (self.ed_slot_name, self.cb_slot_blend, self.sp_slot_opacity, self.chk_tpl_alpha):
-                w.setEnabled(enabled)
-            is_vec = slot is not None and slot.shape != "disc"
-            self.vec_props_widget.setVisible(slot is None or is_vec)
-            self.vec_props_widget.setEnabled(is_vec)
-            if slot is None:
-                self.ed_slot_name.setText("")
-                self.corner_sel_widget.setVisible(False)
-                return
-            self.ed_slot_name.setText(slot.name)
-            self.cb_slot_blend.setCurrentText(slot.blend_mode)
-            self.sp_slot_opacity.setValue(slot.opacity)
-            self.chk_tpl_alpha.setChecked(slot.use_template_alpha_mask)
+    # ------------------------------------------------------------------
+    # Generar Media: Listas de PlayNexus, Mapeo Multi-Zona y Exportación
+    # ------------------------------------------------------------------
+    def _refresh_playnexus_lists(self) -> None:
+        if not hasattr(self, "cb_gen_list"):
+            return
+        cur_id = self.cb_gen_list.currentData()
+        self.cb_gen_list.blockSignals(True)
+        self.cb_gen_list.clear()
+        lists = []
+        if self.db:
+            try:
+                lists = [dict(r) for r in self.db.get_lists(with_counts=True) if dict(r).get("list_type") != "menu"]
+            except Exception:
+                lists = []
+        for l in lists:
+            self.cb_gen_list.addItem(f"🗂 {l.get('name', 'List')} ({l.get('game_count', 0)})", l.get("id"))
+        self.cb_gen_list.blockSignals(False)
 
-            if is_vec:
-                radii = slot.ensure_corner_radii()
-                self.sp_vertex_count.setValue(max(3, len(slot.points)))
-                self.chk_uniform_corners.setChecked(slot.uniform_corners)
-                self.corner_sel_widget.setVisible(not slot.uniform_corners)
-                self._rebuild_corner_chips(slot)
-                if slot.uniform_corners:
-                    self.sp_corner_radius.setEnabled(True)
-                    self.sp_corner_radius.setValue(radii[0] if radii else slot.corner_radius)
-                else:
-                    sel = sorted(i for i in self.canvas.selected_corner_indices if 0 <= i < len(radii))
-                    self.sp_corner_radius.setEnabled(bool(sel))
-                    if sel:
-                        self.sp_corner_radius.setValue(radii[sel[0]])
-                    else:
-                        self.sp_corner_radius.setValue(0.0)
-        finally:
-            self._syncing_ui = False
+        if self.cb_gen_list.count() > 0:
+            idx = self.cb_gen_list.findData(cur_id)
+            self.cb_gen_list.setCurrentIndex(idx if idx >= 0 else 0)
+            self._on_gen_list_changed(self.cb_gen_list.currentIndex())
+        else:
+            self.cb_gen_source_mode.setCurrentIndex(1)
+            self._on_gen_source_mode_changed(1)
+
+    def _on_gen_source_mode_changed(self, _idx: int = 0) -> None:
+        is_list = (self.cb_gen_source_mode.currentData() == "list")
+        self.gen_list_host.setVisible(is_list)
+        self.lbl_gen_preview_game.setVisible(is_list)
+        self.cb_gen_preview_game.setVisible(is_list)
+        self._rebuild_gen_dest_targets()
+        if is_list:
+            self._apply_gen_preview_for_current_game()
+        else:
+            self.gen_canvas.preview_game_context = None
+            self.gen_canvas.invalidate_render_cache()
+            self.gen_canvas.update()
+
+    def _on_gen_list_changed(self, idx: int) -> None:
+        list_id = self.cb_gen_list.itemData(idx)
+        self._gen_list_row = None
+        self._gen_list_games = []
+        if self.db and list_id:
+            try:
+                rl = self.db.get_list(list_id)
+                if rl:
+                    self._gen_list_row = dict(rl)
+                rows = self.db.get_games(list_id, enriched=True)
+                self._gen_list_games = [enrich_game_dict(dict(r)) for r in rows]
+            except Exception:
+                pass
+
+        # Refrescar variables dinámicas descubiertas en el combo de Texto de Crear Template
+        self._refresh_dynamic_text_vars_from_games(self._gen_list_games)
+
+        self.cb_gen_preview_game.blockSignals(True)
+        self.cb_gen_preview_game.clear()
+        for g in self._gen_list_games:
+            title = g.get("title") or g.get("rom_name") or "Game"
+            yr = g.get("year") or ""
+            self.cb_gen_preview_game.addItem(f"{title} ({yr})" if yr else title, g)
+        if self.cb_gen_preview_game.completer():
+            self.cb_gen_preview_game.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        self.cb_gen_preview_game.blockSignals(False)
+
+        self._rebuild_gen_dest_targets()
+        self._apply_gen_preview_for_current_game()
+
+    def _refresh_dynamic_text_vars_from_games(self, games: list[dict[str, Any]]) -> None:
+        if not hasattr(self, "cb_text_vars"):
+            return
+        extra = discover_dynamic_columns_from_games(games or [])
+        existing = {self.cb_text_vars.itemData(i) for i in range(self.cb_text_vars.count())}
+        for col in extra:
+            tok = f"{{{col}}}"
+            if tok not in existing:
+                self.cb_text_vars.addItem(f"✨ {tok}", tok)
+
+    def _rebuild_gen_dest_targets(self) -> None:
+        if not hasattr(self, "cb_gen_dest_target"):
+            return
+        self.cb_gen_dest_target.clear()
+        self.cb_gen_dest_target.addItem(tr("art_studio.gen.dest_ask", "📁 Ask output folder when exporting…"), "")
+        if self.cb_gen_source_mode.currentData() == "list" and self._gen_list_row:
+            lr = self._gen_list_row
+            for col_key, label in (
+                ("boxart_path", "Boxart"),
+                ("cartart_path", "Cartart / Disc"),
+                ("wheel_path", "Wheel"),
+                ("flyer_path", "Flyer"),
+                ("marquee_path", "Marquee"),
+                ("cabinet_path", "Cabinet"),
+            ):
+                val = str(lr.get(col_key) or "").strip().split(";")[0].strip()
+                if val:
+                    self.cb_gen_dest_target.addItem(f"🗂 {label}: {val}", val)
+
+    def _rebuild_gen_zone_mappings(self) -> None:
+        while self.gen_zone_map_form.rowCount() > 0:
+            self.gen_zone_map_form.removeRow(0)
+        self._gen_zone_combos.clear()
+        self._gen_zone_custom_dirs.clear()
+
+        media_slots = [s for s in self.gen_canvas.template.slots if s.is_media_zone]
+        for idx, slot in enumerate(media_slots):
+            cb = QComboBox()
+            for bkey, i18n_k, fb in _MEDIA_BINDING_KEYS[1:]:
+                cb.addItem(tr(i18n_k, fb), bkey)
+            cb.addItem(tr("art_studio.gen.bind_custom_dir", "📁 Custom folder…"), "__custom_dir__")
+            cb.addItem(tr("art_studio.gen.bind_fixed", "📌 Keep fixed image"), "__fixed__")
+
+            default_bind = slot.media_binding or ("boxart" if idx == 0 else "wheel")
+            b_idx = cb.findData(default_bind)
+            cb.setCurrentIndex(b_idx if b_idx >= 0 else 0)
+            cb.currentIndexChanged.connect(lambda _i, sid=slot.id, c=cb: self._on_gen_zone_combo_changed(sid, c))
+            self._gen_zone_combos[slot.id] = cb
+            self.gen_zone_map_form.addRow(f"{slot.name}:", cb)
+
+    def _on_gen_zone_combo_changed(self, slot_id: str, combo: QComboBox) -> None:
+        val = str(combo.currentData() or "")
+        if val == "__custom_dir__":
+            d = QFileDialog.getExistingDirectory(
+                self,
+                tr("art_studio.gen.pick_custom_src", "Select Source Images Folder for Zone"),
+            )
+            if d:
+                self._gen_zone_custom_dirs[slot_id] = d
+                combo.setToolTip(d)
+            else:
+                combo.setCurrentIndex(0)
+        self._apply_gen_preview_for_current_game()
+
+    def _resolve_slot_map_for_game(self, game: dict[str, Any]) -> dict[str, str]:
+        media = resolve_game_media(game)
+        stem = str(game.get("rom_name") or Path(str(game.get("rom_path") or "")).stem or game.get("title") or "").strip()
+        title = str(game.get("title") or "").strip()
+        slot_map: dict[str, str] = {}
+
+        for slot in self.gen_canvas.template.slots:
+            if not slot.is_media_zone:
+                continue
+            cb = self._gen_zone_combos.get(slot.id)
+            bind = str(cb.currentData() if cb else (slot.media_binding or "boxart"))
+            if bind == "__fixed__":
+                if slot.sample_image_path and os.path.isfile(slot.sample_image_path):
+                    slot_map[slot.id] = slot.sample_image_path
+                continue
+            if bind == "__custom_dir__":
+                cdir = self._gen_zone_custom_dirs.get(slot.id, "")
+                if cdir:
+                    hit = find_media_file(cdir, stem, IMAGE_EXTS) or find_media_file(cdir, title, IMAGE_EXTS)
+                    if hit and os.path.isfile(hit):
+                        slot_map[slot.id] = hit
+                continue
+
+            cand = media.get(bind)
+            if not cand and bind == "titles":
+                # Resolver carpeta titles si está bajo media_path
+                mroot = str(game.get("media_path") or (self._gen_list_row or {}).get("media_path") or "").strip()
+                if mroot:
+                    tdir = os.path.join(mroot.split(";")[0], "titles")
+                    cand = find_media_file(tdir, stem, IMAGE_EXTS) or find_media_file(tdir, title, IMAGE_EXTS)
+            if cand and os.path.isfile(str(cand)) and Path(str(cand)).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+                slot_map[slot.id] = str(cand)
+        return slot_map
+
+    def _on_gen_preview_game_changed(self, _idx: int = 0) -> None:
+        self._apply_gen_preview_for_current_game()
+
+    def _apply_gen_preview_for_current_game(self) -> None:
+        if self.cb_gen_source_mode.currentData() != "list":
+            return
+        game = self.cb_gen_preview_game.currentData()
+        if not isinstance(game, dict):
+            self.gen_canvas.preview_game_context = None
+            self.gen_canvas.slot_image_overrides.clear()
+            self.gen_canvas.invalidate_render_cache()
+            self.gen_canvas.update()
+            return
+        self.gen_canvas.preview_game_context = game
+        self.gen_canvas.slot_image_overrides = self._resolve_slot_map_for_game(game)
+        self.gen_canvas.invalidate_render_cache()
+        self.gen_canvas.update()
 
     def _sync_gen_inspector(self) -> None:
         self._syncing_ui = True
         try:
             self.gen_slot_list.clear()
+            media_slots = [s for s in self.gen_canvas.template.slots if s.is_media_zone]
+            if self.gen_canvas.selected_slot_id not in {s.id for s in media_slots}:
+                self.gen_canvas.selected_slot_id = media_slots[0].id if media_slots else None
+
             sel_row = -1
-            for i, s in enumerate(self.gen_canvas.template.slots):
+            for i, s in enumerate(media_slots):
                 self.gen_slot_list.addItem(f"{s.name} ({shape_display_name(s.shape)})")
                 if s.id == self.gen_canvas.selected_slot_id:
                     sel_row = i
@@ -1298,54 +2873,18 @@ class ArtStudioWidget(QWidget):
                 self.gen_slot_list.setCurrentRow(sel_row)
 
             slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
-            enabled = slot is not None
-            self.cb_gen_fit.setEnabled(enabled)
-            self.sp_gen_zoom.setEnabled(enabled)
-            if slot is None:
+            enabled = slot is not None and slot.is_media_zone
+            for w in (self.cb_gen_fit, self.sp_gen_zoom, self.sp_gen_off_x, self.sp_gen_off_y, self.sp_gen_irot):
+                w.setEnabled(enabled)
+            if not enabled or slot is None:
                 return
             self.cb_gen_fit.setCurrentText(slot.fit_mode)
             self.sp_gen_zoom.setValue(slot.inner_zoom)
+            self.sp_gen_off_x.setValue(slot.inner_offset_x)
+            self.sp_gen_off_y.setValue(slot.inner_offset_y)
+            self.sp_gen_irot.setValue(slot.inner_rotation)
         finally:
             self._syncing_ui = False
-
-    def _apply_tpl_props(self) -> None:
-        if self._syncing_ui:
-            return
-        tpl = self.canvas.template
-        new_name = self.ed_tpl_name.text().strip() or tpl.name
-        new_blend = self.cb_tpl_blend.currentText()
-        if new_name == tpl.name and new_blend == tpl.template_blend_mode:
-            return
-        tpl.name = new_name
-        tpl.template_blend_mode = new_blend
-        self._mark_dirty()
-        self.canvas.update()
-
-    def _apply_slot_props(self) -> None:
-        if self._syncing_ui:
-            return
-        slot = self.canvas._find_slot(self.canvas.selected_slot_id)
-        if slot is None:
-            return
-        new_name = self.ed_slot_name.text().strip() or slot.name
-        new_blend = self.cb_slot_blend.currentText()
-        new_opacity = self.sp_slot_opacity.value()
-        new_alpha = self.chk_tpl_alpha.isChecked()
-        if (
-            new_name == slot.name
-            and new_blend == slot.blend_mode
-            and abs(new_opacity - slot.opacity) < 1e-6
-            and new_alpha == slot.use_template_alpha_mask
-        ):
-            return
-        if new_name != slot.name:
-            slot.name = new_name
-            self._sync_ui_from_template()
-        slot.blend_mode = new_blend
-        slot.opacity = new_opacity
-        slot.use_template_alpha_mask = new_alpha
-        self._mark_dirty()
-        self.canvas.update()
 
     def _apply_gen_props(self) -> None:
         if self._syncing_ui:
@@ -1354,63 +2893,156 @@ class ArtStudioWidget(QWidget):
         if slot is None:
             return
         slot.fit_mode = self.cb_gen_fit.currentText()
-        slot.inner_zoom = self.sp_gen_zoom.value()
+        slot.inner_zoom = float(self.sp_gen_zoom.value())
+        slot.inner_offset_x = float(self.sp_gen_off_x.value())
+        slot.inner_offset_y = float(self.sp_gen_off_y.value())
+        slot.inner_rotation = float(self.sp_gen_irot.value())
+        self.gen_canvas.invalidate_render_cache(slot.id)
         self.gen_canvas.update()
 
-    # ------------------------------------------------------------------
-    # Exportación individual y en lote (desde Pestaña Generar Media)
-    # ------------------------------------------------------------------
+    def _on_reset_gen_framing(self) -> None:
+        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+        if slot is None:
+            return
+        slot.inner_zoom = 1.0
+        slot.inner_offset_x = 0.0
+        slot.inner_offset_y = 0.0
+        slot.inner_rotation = 0.0
+        self.gen_canvas.invalidate_render_cache(slot.id)
+        self._sync_gen_inspector()
+        self.gen_canvas.update()
+
     def _on_export_single(self) -> None:
+        ext_sel = str(self.cb_gen_format.currentData() or ".png")
+        ss = int(self.cb_gen_ss.currentData() or 2)
+        do_trim = self.chk_gen_autotrim.isChecked()
+
+        default_stem = self.gen_canvas.template.name or "art"
+        if self.gen_canvas.preview_game_context:
+            g = self.gen_canvas.preview_game_context
+            default_stem = str(g.get("rom_name") or Path(str(g.get("rom_path") or "")).stem or g.get("title") or default_stem)
+
         out_path, _ = QFileDialog.getSaveFileName(
-            self, "Exportar Arte", f"{self.gen_canvas.template.name}.png", "PNG (*.png);;WebP (*.webp);;JPEG (*.jpg)"
+            self,
+            tr("art_studio.gen.dlg_export_single", "Export Artwork"),
+            f"{default_stem}{ext_sel}",
+            "PNG (*.png);;WebP (*.webp);;JPEG (*.jpg)",
         )
         if not out_path:
             return
-        result = render_template(self.gen_canvas.template, {}, supersample=2)
+        result = render_template(
+            self.gen_canvas.template,
+            self.gen_canvas.slot_image_overrides,
+            supersample=ss,
+            game_context=self.gen_canvas.preview_game_context,
+            apply_auto_trim=do_trim,
+        )
         ext = Path(out_path).suffix.lower()
         fmt = "JPEG" if ext in (".jpg", ".jpeg") else ("WEBP" if ext == ".webp" else "PNG")
         result.save(out_path, fmt, 92 if fmt in ("JPEG", "WEBP") else -1)
-        QMessageBox.information(self, "Art Studio", f"Arte exportado:\n{out_path}")
+        clear_media_cache()
+        QMessageBox.information(
+            self,
+            "Art Studio",
+            tr("art_studio.msg.exported_single", "Artwork exported:\n{path}", path=out_path),
+        )
 
     def _on_batch_generate(self) -> None:
-        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
-        if slot is None:
-            QMessageBox.warning(self, "Art Studio", "Seleccioná primero un template y su zona.")
+        tpl = self.gen_canvas.template
+        media_slots = [s for s in tpl.slots if s.is_media_zone]
+        has_text_layers = any(s.shape == "text" and s.visible for s in tpl.slots)
+        if not media_slots and not has_text_layers:
+            QMessageBox.warning(
+                self,
+                "Art Studio",
+                tr("art_studio.msg.select_tpl_first", "Select a template with at least one dynamic zone or text layer first."),
+            )
             return
-        src_dir = QFileDialog.getExistingDirectory(self, "Carpeta con imágenes fuente (ej. boxart 2D o flyers)")
-        if not src_dir:
-            return
-        out_dir = QFileDialog.getExistingDirectory(self, "Carpeta de salida para los artes generados")
+
+        ext = str(self.cb_gen_format.currentData() or ".png")
+        ss = int(self.cb_gen_ss.currentData() or 2)
+        tpl.auto_trim = self.chk_gen_autotrim.isChecked()
+        mode = str(self.cb_gen_source_mode.currentData() or "folder")
+
+        batch_items: list[Any] = []
+        active_slot_id = self.gen_canvas.selected_slot_id or (media_slots[0].id if media_slots else "")
+
+        if mode == "list":
+            if not self._gen_list_games:
+                QMessageBox.information(self, "Art Studio", tr("art_studio.msg.empty_list", "The selected PlayNexus list has no games."))
+                return
+            for g in self._gen_list_games:
+                stem = str(g.get("rom_name") or Path(str(g.get("rom_path") or "")).stem or g.get("title") or "").strip()
+                if not stem:
+                    continue
+                smap = self._resolve_slot_map_for_game(g)
+                # Si el template tiene zonas de media pero este juego no tiene ninguna imagen fuente, omitir limpiamente
+                if media_slots and not smap and not any(s.sample_image_path for s in media_slots):
+                    continue
+                batch_items.append({"stem": stem, "slot_images": smap, "game": g})
+            if not batch_items:
+                QMessageBox.information(
+                    self,
+                    "Art Studio",
+                    tr("art_studio.msg.no_matching_media", "No matching source images were found for the games in this list."),
+                )
+                return
+        else:
+            if not active_slot_id:
+                QMessageBox.warning(self, "Art Studio", tr("art_studio.msg.select_tpl_first", "Select a template and zone first."))
+                return
+            src_dir = QFileDialog.getExistingDirectory(
+                self,
+                tr("art_studio.gen.dlg_pick_src_dir", "Folder with source images (e.g. 2D boxart or snaps)"),
+            )
+            if not src_dir:
+                return
+            valid_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+            batch_items = [
+                (p.stem, str(p))
+                for p in sorted(Path(src_dir).iterdir())
+                if p.is_file() and p.suffix.lower() in valid_exts
+            ]
+            if not batch_items:
+                QMessageBox.information(self, "Art Studio", tr("art_studio.msg.no_imgs_in_folder", "No images found in the selected folder."))
+                return
+
+        out_dir = str(self.cb_gen_dest_target.currentData() or "").strip()
+        if not out_dir:
+            out_dir = QFileDialog.getExistingDirectory(
+                self,
+                tr("art_studio.gen.dlg_pick_out_dir", "Output folder for generated artworks"),
+            )
         if not out_dir:
             return
-        ext, ok = QInputDialog.getItem(self, "Formato de salida", "Formato:", [".png", ".webp", ".jpg"], 0, False)
-        if not ok:
-            return
 
-        valid_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-        items = [
-            (p.stem, str(p))
-            for p in sorted(Path(src_dir).iterdir())
-            if p.is_file() and p.suffix.lower() in valid_exts
-        ]
-        if not items:
-            QMessageBox.information(self, "Art Studio", "No se encontraron imágenes en la carpeta seleccionada.")
-            return
-
-        dlg = QProgressDialog("Generando artes en lote...", "Cancelar", 0, len(items), self)
+        dlg = QProgressDialog(
+            tr("art_studio.gen.progress_label", "Generating batch artworks..."),
+            tr("common.cancel", "Cancel"),
+            0,
+            len(batch_items),
+            self,
+        )
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
         dlg.show()
 
-        self._batch_worker = _BatchWorker(self.gen_canvas.template, items, slot.id, out_dir, ext)
+        self._batch_worker = _BatchWorker(tpl, batch_items, active_slot_id, out_dir, ext, supersample=ss)
         self._batch_worker.progress.connect(lambda i, t, name: (dlg.setValue(i), dlg.setLabelText(f"{i}/{t}: {name}")))
         dlg.canceled.connect(self._batch_worker.cancel_event.set)
 
         def _done(ok_cnt: int, err_cnt: int) -> None:
             dlg.close()
+            clear_media_cache()
             QMessageBox.information(
                 self,
-                "Art Studio — Lote completado",
-                f"Generados: {ok_cnt}\nFallidos: {err_cnt}\nCarpeta: {out_dir}",
+                tr("art_studio.msg.batch_done_title", "Art Studio — Batch Completed"),
+                tr(
+                    "art_studio.msg.batch_done_body",
+                    "Generated: {ok}\nFailed: {err}\nFolder: {folder}",
+                    ok=ok_cnt,
+                    err=err_cnt,
+                    folder=out_dir,
+                ),
             )
 
         self._batch_worker.finished_batch.connect(_done)

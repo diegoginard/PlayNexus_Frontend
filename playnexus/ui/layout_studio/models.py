@@ -64,8 +64,22 @@ class LayoutElement:
     anim_delay: float = 0.0     # Retardo en segundos antes de disparar la transición
     anim_duration: float = 0.8  # Duración de la animación en segundos
 
+    # Metadatos específicos para edición nativa de Themes HyperSpin (Theme.xml)
+    hs_tag: str = ""            # '', 'background', 'video', 'video_overlay', 'artwork1'..'artworkN'
+    hs_start: str = "none"      # 'none', 'left', 'right', 'top', 'bottom'
+    hs_type: str = "none"       # 'none', 'ease', 'fade', 'grow', 'bounce', 'elastic bounce', 'zoom out', 'flip', 'pixelate', 'sweep'
+    hs_rest: str = "none"       # 'none', 'hover', 'hover horizontal', 'pulse', 'pulse fast', 'squeeze', 'shake'
+    hs_below: bool = False
+    hs_overlay_below: bool = False
+    hs_forceaspect: str = "none"
+    hs_explicit_size: bool = False
+    native_w: float = 0.0
+    native_h: float = 0.0
+
     def has_animation(self) -> bool:
         """Determina si este elemento posee o admite una animación cinemática interactiva."""
+        if self.hs_tag:
+            return self.hs_tag != "background"
         if self.anim_type:
             tokens = [a.strip() for a in self.anim_type.replace("+", ",").split(",") if a.strip()]
             if any(t != "none" for t in tokens):
@@ -150,6 +164,22 @@ class LayoutElement:
             "anim_type": self.anim_type,
             "anim_delay": round(self.anim_delay, 2),
             "anim_duration": round(self.anim_duration, 2),
+            **(
+                {
+                    "hs_tag": self.hs_tag,
+                    "hs_start": self.hs_start,
+                    "hs_type": self.hs_type,
+                    "hs_rest": self.hs_rest,
+                    "hs_below": self.hs_below,
+                    "hs_overlay_below": self.hs_overlay_below,
+                    "hs_forceaspect": self.hs_forceaspect,
+                    "hs_explicit_size": self.hs_explicit_size,
+                    "native_w": round(self.native_w, 2),
+                    "native_h": round(self.native_h, 2),
+                }
+                if self.hs_tag
+                else {}
+            ),
         }
 
     @classmethod
@@ -199,6 +229,16 @@ class LayoutElement:
             anim_type=str(data.get("anim_type", "")),
             anim_delay=float(data.get("anim_delay", 0.0)),
             anim_duration=float(data.get("anim_duration", 0.8)),
+            hs_tag=str(data.get("hs_tag", "")),
+            hs_start=str(data.get("hs_start", "none")),
+            hs_type=str(data.get("hs_type", "none")),
+            hs_rest=str(data.get("hs_rest", "none")),
+            hs_below=bool(data.get("hs_below", False)),
+            hs_overlay_below=bool(data.get("hs_overlay_below", False)),
+            hs_forceaspect=str(data.get("hs_forceaspect", "none")),
+            hs_explicit_size=bool(data.get("hs_explicit_size", False)),
+            native_w=float(data.get("native_w", 0.0)),
+            native_h=float(data.get("native_h", 0.0)),
         )
 
     def init_corner_pins(self) -> None:
@@ -230,6 +270,11 @@ class LayoutProject:
     shader_preset: str = "none"
     shader_target: str = "tv_rect"
     particle_preset: str = "none"
+    is_hyperspin_theme: bool = False
+    hs_theme_folder: str = ""
+    hs_theme_video_path: str = ""
+    hs_is_zip: bool = False
+    hs_show_wheel_guide: bool = True
 
     def add_element(self, elem: LayoutElement) -> None:
         """Agrega un elemento y asigna el z_index más alto."""

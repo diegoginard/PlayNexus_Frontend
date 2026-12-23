@@ -1,0 +1,32 @@
+<Theme base_w="1920" base_h="1080">
+    <video w="620"
+           h="455"
+           x="805"
+           y="655"
+           r="14"
+           rx="0"
+           ry="0"
+           below="true"
+           overlaybelow="false"
+           overlayw="656"
+           overlayh="492"
+           overlayoffsetx="-0.6"
+           overlayoffsety="0"
+           forceaspect="none"
+           time="3"
+           delay="0.9"
+           bsize="0"
+           bsize2="0"
+           bsize3="0"
+           bcolor="0"
+           bcolor2="0"
+           bcolor3="0"
+           bshape="false"
+           type="bounce"
+           start="left"
+           rest="none"/>
+    <artwork1 x="265" y="555" w="520" h="439" r="0" time="2" delay="0.5" type="ease" start="left" rest="hover horizontal"/>
+    <artwork2 x="1370" y="820" w="490" h="415" r="5" time="1" delay="1" type="none" start="right" rest="none"/>
+    <artwork3 x="1605" y="485" w="580" h="400" r="0" time="1" delay="0.5" type="ease" start="right" rest="hover horizontal"/>
+    <artwork4 x="960" y="158" w="1440" h="314" r="0" time="1" delay="1.3" type="ease" start="top" rest="none"/>
+</Theme>

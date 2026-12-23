@@ -1,12 +1,12 @@
-<Theme>
-    <video w="526"
-           h="354.6"
-           x="383.05"
-           y="477.1"
+<Theme base_w="1920" base_h="1080">
+    <video w="725"
+           h="485"
+           x="712"
+           y="676"
            r="0.16226878552818713"
            rx="0"
            ry="0"
-           below="false"
+           below="true"
            overlaybelow="false"
            overlayoffsetx="0"
            overlayoffsety="0"
@@ -23,8 +23,8 @@
            type="tv"
            start="none"
            rest="none"/>
-    <artwork1 x="382" y="486" r="0" time="1" delay ="0.5" type="none" start="none" rest="none"/>
-    <artwork2 x="222" y="247" r="-21" time="1.5" delay ="0.5" type="none" start="right" rest="none"/>
-    <artwork3 x="792" y="490" r="0" time="1" delay ="0.5" type="pixelate" start="none" rest="pulse"/>
-    <artwork4 x="716" y="159" r="13" time="2.5" delay ="0.5" type="grow x" start="top" rest="squeeze"/>
+    <artwork1 x="716" y="683" w="849" h="616" r="0" time="1" delay="0.5" type="none" start="none" rest="none"/>
+    <artwork2 x="416" y="347" w="596" h="398" r="-21" time="1.5" delay="0.5" type="none" start="right" rest="none"/>
+    <artwork3 x="1485" y="689" w="664" h="970" r="0" time="1" delay="0.5" type="pixelate" start="none" rest="pulse"/>
+    <artwork4 x="1343" y="224" w="844" h="322" r="13" time="2.5" delay="0.5" type="grow x" start="top" rest="squeeze"/>
 </Theme>
