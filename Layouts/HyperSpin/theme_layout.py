@@ -82,6 +82,9 @@ class ThemeLayout(CommonThemeLayout):
         self._default_pix_pointer: QPixmap | None = self._pix_pointer
         self._hs_pix_cache: dict[str, QPixmap] = {}
         self._hs_swf_cache: dict[str, SwfAnimationClip | None] = {}
+        self._hs_path_key_cache: dict[str, str] = {}
+        self._hs_max_entrance_s: float = 0.0
+        self._hs_has_continuous_fx: bool = False
 
         # Relojes de animación y partículas HyperSpin
         self._hs_anim_clock = QElapsedTimer()
@@ -105,7 +108,6 @@ class ThemeLayout(CommonThemeLayout):
         self._hs_anim_timer = QTimer(self)
         self._hs_anim_timer.setInterval(16)
         self._hs_anim_timer.timeout.connect(self._on_hs_anim_tick)
-        self._hs_anim_timer.start()
 
         self.configure_animations()
 
@@ -172,6 +174,9 @@ class ThemeLayout(CommonThemeLayout):
         self._hs_last_fx_ts = now
         if self._hs_particles.preset != "none":
             self._hs_particles.step(dt)
+        elapsed_s = self._hs_anim_clock.elapsed() / 1000.0
+        if (not self._hs_has_continuous_fx) and elapsed_s > (self._hs_max_entrance_s + 0.15):
+            self._hs_anim_timer.stop()
         if self.isVisible():
             if self.is_gpu_active() and self._gpu_viewport is not None:
                 self._gpu_viewport.update()
@@ -287,6 +292,7 @@ class ThemeLayout(CommonThemeLayout):
             self._studio_theme_overrides.pop(norm_key, None)
         else:
             self._studio_theme_overrides[norm_key] = spec
+        self._hs_path_key_cache.clear()
         self._hs_theme_idx = -1
         self._update_current_selection()
         self.update()
@@ -295,17 +301,23 @@ class ThemeLayout(CommonThemeLayout):
         clear_hyperspin_theme_cache()
         self._hs_pix_cache.clear()
         self._hs_swf_cache.clear()
+        self._hs_path_key_cache.clear()
         self._hs_theme_idx = -1
         self._update_current_selection()
         self.update()
 
     def _asset_cache_key(self, path: str, raw_bytes: bytes | None) -> str:
         if path:
+            cached_k = self._hs_path_key_cache.get(path)
+            if cached_k is not None:
+                return cached_k
             try:
                 st = os.stat(path)
-                return f"{path}|{st.st_mtime_ns}|{st.st_size}"
+                ck = f"{path}|{st.st_mtime_ns}|{st.st_size}"
             except OSError:
-                return path
+                ck = path
+            self._hs_path_key_cache[path] = ck
+            return ck
         if raw_bytes:
             return f"bytes:{hash((len(raw_bytes), raw_bytes[:48], raw_bytes[-48:]))}"
         return ""
@@ -427,6 +439,55 @@ class ThemeLayout(CommonThemeLayout):
                     return hit
         return ""
 
+    def _clear_selected_media(self):
+        self._hs_theme = None
+        self._hs_theme_idx = -1
+        self._hs_max_entrance_s = 0.0
+        self._hs_has_continuous_fx = False
+        if hasattr(self, "_hs_anim_timer") and self._hs_anim_timer.isActive():
+            self._hs_anim_timer.stop()
+        self._hs_particles.set_preset("none")
+        self._set_hs_background_video("")
+        self._pix_pointer = self._default_pix_pointer
+        super()._clear_selected_media()
+
+    def _sync_hs_anim_timer_state(self) -> None:
+        theme = self._hs_theme
+        max_end = 0.0
+        cont = self._hs_particles.preset != "none"
+        if theme is not None:
+            if theme.reload_backgrounds_sec > 0.0 and (
+                len(theme.extra_background_paths) + len(theme.extra_background_bytes) > 0
+            ):
+                cont = True
+            layers = list(theme.artworks.values())
+            if theme.video is not None:
+                layers.append(theme.video)
+            for lyr in layers:
+                if lyr.anim_type and lyr.anim_type.lower() != "none":
+                    max_end = max(max_end, float(lyr.delay or 0.0) + float(lyr.time or 0.0))
+                if lyr.rest and lyr.rest.lower() != "none":
+                    cont = True
+                if self._is_swf_asset(lyr.image_path, lyr.image_bytes):
+                    clip = self._swf_clip_from_spec(lyr.image_path, lyr.image_bytes)
+                    if clip is not None and clip.is_animated:
+                        cont = True
+            for p_item, b_item in (
+                (theme.background_path, theme.background_bytes),
+                (theme.video_overlay_path, theme.video_overlay_bytes),
+            ):
+                if self._is_swf_asset(p_item, b_item):
+                    clip = self._swf_clip_from_spec(p_item, b_item)
+                    if clip is not None and clip.is_animated:
+                        cont = True
+        self._hs_max_entrance_s = max_end
+        self._hs_has_continuous_fx = cont
+        if cont or max_end > 0.0:
+            if not self._hs_anim_timer.isActive():
+                self._hs_anim_timer.start()
+        elif self._hs_anim_timer.isActive():
+            self._hs_anim_timer.stop()
+
     def _update_current_selection(self):
         super()._update_current_selection()
         if not self.games or not (0 <= self.selected_index < len(self.games)):
@@ -436,8 +497,6 @@ class ThemeLayout(CommonThemeLayout):
         self._hs_theme = self._resolve_active_theme()
         self._hs_theme_idx = self.selected_index
         self._hs_anim_clock.restart()
-        self._gpu_video_surface.clear()
-        self._current_video_image = None
 
         # Configurar partículas del Theme HyperSpin o preset del layout
         raw_pt = (
@@ -446,6 +505,7 @@ class ThemeLayout(CommonThemeLayout):
             or self.PARTICLE_PRESET
         )
         self._hs_particles.set_preset(normalize_particle_preset(raw_pt))
+        self._sync_hs_anim_timer_state()
 
         # Configurar video de fondo animado del Theme (si existe Background.mp4/.webm o video de fondo de lista)
         bg_vid = (self._hs_theme.background_video_path if self._hs_theme else "") or str(
@@ -475,6 +535,9 @@ class ThemeLayout(CommonThemeLayout):
         video_path = self._resolve_item_media_in_folder(game, "video_path", VIDEO_EXTS)
         if not video_path and self._hs_theme and self._hs_theme.theme_video_path and os.path.isfile(self._hs_theme.theme_video_path):
             video_path = self._hs_theme.theme_video_path
+        if not video_path:
+            self._gpu_video_surface.clear()
+            self._current_video_image = None
         self._queue_video_playback(video_path if video_path else None)
 
     def _get_effective_video_path(self, game: dict) -> str:
@@ -671,9 +734,6 @@ class ThemeLayout(CommonThemeLayout):
                 )
 
     def _build_gpu_scene(self, log_w: int, log_h: int) -> tuple[list[GpuQuadCommand], dict[str, Any]]:
-        if self._hs_theme_idx != self.selected_index:
-            self._update_current_selection()
-
         sr = self._get_target_rect()
         theme = self._hs_theme
         elapsed_s = self._hs_anim_clock.elapsed() / 1000.0
@@ -893,8 +953,6 @@ class ThemeLayout(CommonThemeLayout):
         try:
             painter.fillRect(self.rect(), QColor(0, 0, 0))
             sr = self._get_target_rect()
-            if self._hs_theme_idx != self.selected_index:
-                self._update_current_selection()
             theme = self._hs_theme
             elapsed_s = self._hs_anim_clock.elapsed() / 1000.0
 

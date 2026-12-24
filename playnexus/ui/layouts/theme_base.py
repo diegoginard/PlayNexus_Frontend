@@ -144,6 +144,7 @@ class CommonThemeLayout(BaseLayout):
         self.selected_index = 0
         self.current_media: dict[str, Any] = {}
         self._wheel_pixmaps: dict[Any, QPixmap] = {}
+        self._wheel_fallback_cards: dict[Any, QPixmap] = {}
         self._art_pix_cache: dict[str, QPixmap | None] = {}
         self._scaled_layer_cache: dict[str, tuple[tuple[int, int, int], QPixmap]] = {}
         self._pending_video_path: str | None = None
@@ -803,6 +804,7 @@ class CommonThemeLayout(BaseLayout):
         self.selected_index = 0
         self._wheel_spin_offset = 0.0
         self._wheel_pixmaps.clear()
+        self._wheel_fallback_cards.clear()
         self._sync_background_video()
         if self._wheel_worker:
             self._wheel_worker.clear()
@@ -1079,6 +1081,48 @@ class CommonThemeLayout(BaseLayout):
         )
         painter.restore()
 
+    def _get_fallback_wheel_card(self, game: dict, is_selected: bool) -> QPixmap:
+        """Genera y cachea una tarjeta de texto canónica residente en VRAM para wheels sin PNG."""
+        title = str(game.get("title") or "Juego")
+        gid = game.get("id")
+        bg_tuple = self.WHEEL_CARD_SELECTED_BG if is_selected else self.WHEEL_CARD_BG
+        bd_tuple = self.WHEEL_CARD_SELECTED_BORDER if is_selected else self.WHEEL_CARD_BORDER
+        key = (gid if gid is not None else title, title, is_selected, self._font_main, bg_tuple, bd_tuple)
+        cached = self._wheel_fallback_cards.get(key)
+        if cached is not None and not cached.isNull():
+            return cached
+
+        cw = int(round(self.CANONICAL_W * float(self.CONVEYOR_W[7] if is_selected else self.CONVEYOR_W[5])))
+        ch = int(round(self.CANONICAL_H * float(self.CONVEYOR_H[7] if is_selected else self.CONVEYOR_H[5])))
+        cw = max(240, cw)
+        ch = max(96, ch)
+
+        img = QImage(cw, ch, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        try:
+            pad = 2
+            rect = QRect(pad, pad, cw - pad * 2, ch - pad * 2)
+            card_path = QPainterPath()
+            card_path.addRoundedRect(rect, 10, 10)
+            p.fillPath(card_path, QColor(*bg_tuple))
+            p.setPen(QPen(QColor(*bd_tuple), 3 if is_selected else 2))
+            p.drawPath(card_path)
+            p.setPen(QColor(255, 255, 255))
+            f_size = max(14, int(ch * 0.30))
+            p.setFont(QFont(self._font_main, f_size, QFont.Bold))
+            p.drawText(rect.adjusted(10, 6, -10, -6), Qt.AlignCenter | Qt.TextWordWrap, title)
+        finally:
+            p.end()
+
+        pm = QPixmap.fromImage(img)
+        if len(self._wheel_fallback_cards) > 600:
+            self._wheel_fallback_cards.clear()
+        self._wheel_fallback_cards[key] = pm
+        return pm
+
     def _draw_wheel_conveyor(self, painter: QPainter, sr: QRect):
         """Ruleta curva unificada de 14 nodos interpolados a 60 FPS (Reglas 9 y 10)."""
         n_games = len(self.games)
@@ -1134,20 +1178,8 @@ class CommonThemeLayout(BaseLayout):
                     dh = max(1, int(ph * s))
                     painter.drawPixmap(QRect(-dw // 2, -dh // 2, dw, dh), wheel_pix)
                 else:
-                    rect = QRect(-item_w // 2, -item_h // 2, item_w, item_h)
-                    card_path = QPainterPath()
-                    card_path.addRoundedRect(rect, 8, 8)
-                    bg_col = QColor(*(self.WHEEL_CARD_SELECTED_BG if is_selected else self.WHEEL_CARD_BG))
-                    border_col = QColor(*(self.WHEEL_CARD_SELECTED_BORDER if is_selected else self.WHEEL_CARD_BORDER))
-                    painter.fillPath(card_path, bg_col)
-                    painter.setPen(QPen(border_col, 2 if is_selected else 1))
-                    painter.drawPath(card_path)
-
-                    title = game.get("title") or "Juego"
-                    painter.setPen(QColor(255, 255, 255))
-                    f_size = max(11, int(item_h * 0.30))
-                    painter.setFont(QFont(self._font_main, f_size, QFont.Bold))
-                    painter.drawText(rect.adjusted(8, 4, -8, -4), Qt.AlignCenter | Qt.TextWordWrap, title)
+                    card_pix = self._get_fallback_wheel_card(game, is_selected)
+                    painter.drawPixmap(QRect(-item_w // 2, -item_h // 2, item_w, item_h), card_pix)
             finally:
                 painter.restore()
 
