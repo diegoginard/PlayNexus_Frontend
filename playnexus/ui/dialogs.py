@@ -723,6 +723,80 @@ class ListDialog(QDialog):
 
         scroll_layout.addWidget(loading_group)
 
+        # 7. Audio Ambiental, Sound Pack y Video de Fondo Animado (Opcional por Lista/Sistema)
+        ambient_group = QGroupBox(tr("dlg.list.ambient_group", "🎵 Ambient Audio, Sound Pack & Background Video (Optional)"))
+        ambient_layout = QFormLayout(ambient_group)
+        ambient_layout.setSpacing(8)
+
+        self.music_path_edit = QLineEdit()
+        self.music_path_edit.setPlaceholderText(
+            tr("dlg.list.music_placeholder", "BGM folder (per-ROM or playlist) or single audio file (.mp3, .ogg, .flac, .wav)…")
+        )
+        btn_music_dir = QPushButton(tr("dlg.list.pick_folder_short", "📁 Folder…"))
+        btn_music_dir.clicked.connect(self.pick_music_folder)
+        btn_music_file = QPushButton(tr("dlg.list.pick_file_short", "🎵 File…"))
+        btn_music_file.clicked.connect(self.pick_music_file)
+        btn_music_clr = QPushButton("✕")
+        btn_music_clr.setFixedWidth(28)
+        btn_music_clr.clicked.connect(lambda: self.music_path_edit.clear())
+        music_row = QHBoxLayout()
+        music_row.setContentsMargins(0, 0, 0, 0)
+        music_row.addWidget(self.music_path_edit, 1)
+        music_row.addWidget(btn_music_dir)
+        music_row.addWidget(btn_music_file)
+        music_row.addWidget(btn_music_clr)
+        music_holder = QWidget()
+        music_holder.setLayout(music_row)
+        ambient_layout.addRow(tr("dlg.list.music_label", "Background Music (BGM):"), music_holder)
+
+        self.bg_video_path_edit = QLineEdit()
+        self.bg_video_path_edit.setPlaceholderText(
+            tr("dlg.list.bg_video_placeholder", "Optional animated background video (.mp4, .webm, .mkv)…")
+        )
+        btn_bgv_browse = QPushButton(tr("dlg.btn.browse", "Browse…"))
+        btn_bgv_browse.clicked.connect(self.pick_bg_video_file)
+        btn_bgv_clr = QPushButton("✕")
+        btn_bgv_clr.setFixedWidth(28)
+        btn_bgv_clr.clicked.connect(lambda: self.bg_video_path_edit.clear())
+        bgv_row = QHBoxLayout()
+        bgv_row.setContentsMargins(0, 0, 0, 0)
+        bgv_row.addWidget(self.bg_video_path_edit, 1)
+        bgv_row.addWidget(btn_bgv_browse)
+        bgv_row.addWidget(btn_bgv_clr)
+        bgv_holder = QWidget()
+        bgv_holder.setLayout(bgv_row)
+        ambient_layout.addRow(tr("dlg.list.bg_video_label", "Animated Background Video:"), bgv_holder)
+
+        from playnexus.services.sound_packs import discover_sound_packs, get_sound_pack_manager, resolve_pack_event_file
+        self.sound_pack_combo = QComboBox()
+        self.sound_pack_combo.addItem(tr("dlg.list.sp_inherit", "⚡ Inherit global Sound Pack setting"), "")
+        self.sound_pack_combo.addItem(tr("dlg.list.sp_layout", "🎨 Layout's native sounds"), "layout")
+        for pk in discover_sound_packs():
+            self.sound_pack_combo.addItem(pk["name"], pk["id"])
+        self.sound_pack_combo.addItem(tr("dlg.list.sp_none", "🔇 Mute UI sound effects on this list"), "none")
+        btn_sp_test = QPushButton(tr("dlg.list.sp_test_btn", "▶ Test"))
+        btn_sp_test.clicked.connect(self._preview_selected_list_sound_pack)
+        sp_row = QHBoxLayout()
+        sp_row.setContentsMargins(0, 0, 0, 0)
+        sp_row.addWidget(self.sound_pack_combo, 1)
+        sp_row.addWidget(btn_sp_test)
+        sp_holder = QWidget()
+        sp_holder.setLayout(sp_row)
+        ambient_layout.addRow(tr("dlg.list.sp_label", "System Sound Pack:"), sp_holder)
+
+        lbl_amb_hint = QLabel(
+            tr(
+                "dlg.list.ambient_hint",
+                "<i>If a BGM folder contains files matching a ROM name (e.g. <code>sf2.mp3</code>), "
+                "that track plays when selecting the game; otherwise general tracks in the folder play as a continuous system playlist.</i>",
+            )
+        )
+        lbl_amb_hint.setStyleSheet("color: #8f9aa9; font-size: 8.5pt;")
+        lbl_amb_hint.setWordWrap(True)
+        ambient_layout.addRow(lbl_amb_hint)
+
+        scroll_layout.addWidget(ambient_group)
+
         scroll.setWidget(scroll_content)
         main_layout.addWidget(scroll, 1)
 
@@ -777,6 +851,14 @@ class ListDialog(QDialog):
                 self.loading_path_edit.setText(self._normalize_path(existing["loading_path"]))
             elif existing.get("loading_in_path"):
                 self.loading_path_edit.setText(self._normalize_path(existing["loading_in_path"]))
+            if existing.get("music_path"):
+                self.music_path_edit.setText(self._normalize_path(existing["music_path"]))
+            if existing.get("bg_video_path"):
+                self.bg_video_path_edit.setText(self._normalize_path(existing["bg_video_path"]))
+            sp_val = str(existing.get("sound_pack") or "").strip()
+            idx_sp = self.sound_pack_combo.findData(sp_val)
+            if idx_sp >= 0:
+                self.sound_pack_combo.setCurrentIndex(idx_sp)
             for k in ("boxart", "flyer", "wheel", "video", "cartart", "cabinet", "marquee", "bezel", "manual"):
                 field_name = f"{k}_path"
                 if field_name in existing.keys() and existing[field_name]:
@@ -1572,6 +1654,61 @@ class ListDialog(QDialog):
         if path:
             self.loading_path_edit.setText(self._normalize_path(path))
 
+    def pick_music_folder(self):
+        current = self.music_path_edit.text().strip() if hasattr(self, "music_path_edit") else ""
+        initial_dir = current if (current and Path(current).is_dir()) else (str(Path(current).parent) if current else str(APP_DIR))
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            tr("dlg.list.pick_music_dir_title", "Select Background Music (BGM) folder"),
+            initial_dir,
+        )
+        if folder:
+            self.music_path_edit.setText(self._normalize_path(folder))
+
+    def pick_music_file(self):
+        current = self.music_path_edit.text().strip() if hasattr(self, "music_path_edit") else ""
+        initial_dir = str(Path(current).parent) if (current and Path(current).parent.is_dir()) else str(APP_DIR)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("dlg.list.pick_music_file_title", "Select Background Music audio file"),
+            initial_dir,
+            tr("dlg.list.pick_music_file_filter", "Audio (*.mp3 *.ogg *.flac *.wav *.m4a *.aac *.opus);;All files (*.*)"),
+        )
+        if path:
+            self.music_path_edit.setText(self._normalize_path(path))
+
+    def pick_bg_video_file(self):
+        current = self.bg_video_path_edit.text().strip() if hasattr(self, "bg_video_path_edit") else ""
+        initial_dir = str(Path(current).parent) if (current and Path(current).parent.is_dir()) else str(APP_DIR)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("dlg.list.pick_bg_video_title", "Select Animated Background Video"),
+            initial_dir,
+            tr("dlg.list.pick_bg_video_filter", "Videos (*.mp4 *.webm *.mkv *.avi *.mov);;All files (*.*)"),
+        )
+        if path:
+            self.bg_video_path_edit.setText(self._normalize_path(path))
+
+    def _preview_selected_list_sound_pack(self):
+        from playnexus.services.sound_packs import get_sound_pack_manager, resolve_effective_sound_pack, resolve_pack_event_file
+        sel = str(self.sound_pack_combo.currentData() or "").strip()
+        eff = sel if sel else resolve_effective_sound_pack(self.db, None)
+        if eff in ("", "layout"):
+            eff = "modern_console"
+        if eff == "none":
+            return
+        fp = resolve_pack_event_file(eff, "select") or resolve_pack_event_file(eff, "nav")
+        if fp:
+            get_sound_pack_manager().play_file(fp, volume=0.75)
+
+    def audio_video_options(self) -> dict[str, str]:
+        """Retorna las opciones opcionales de música BGM, video de fondo y Sound Pack de la lista."""
+        return {
+            "music_path": self._normalize_path(self.music_path_edit.text().strip()) if hasattr(self, "music_path_edit") else "",
+            "bg_video_path": self._normalize_path(self.bg_video_path_edit.text().strip()) if hasattr(self, "bg_video_path_edit") else "",
+            "sound_pack": str(self.sound_pack_combo.currentData() or "").strip() if hasattr(self, "sound_pack_combo") else "",
+        }
+
     def pick_folder(self):
         current_folders = self.get_rom_folders()
         initial_dir = current_folders[-1] if current_folders else ""
@@ -1925,6 +2062,35 @@ class EmulatorDialog(QDialog):
         loading_holder.setLayout(loading_row)
         form.addRow(tr("dlg.emu.loading_row", "Loading Screen (HUD)"), loading_holder)
 
+        # Carpetas opcionales de Saves y Savestates (auto-detectadas si se dejan vacías)
+        self.saves_path_edit = QLineEdit()
+        self.saves_path_edit.setPlaceholderText(
+            tr("dlg.emu.saves_placeholder", "Auto-detect from emulator folder (RetroArch, PCSX2, Dolphin, PPSSPP, MAME…)")
+        )
+        btn_saves_dir = QPushButton(tr("dlg.btn.browse", "Browse…"))
+        btn_saves_dir.clicked.connect(self._pick_saves_dir)
+        saves_row = QHBoxLayout()
+        saves_row.setContentsMargins(0, 0, 0, 0)
+        saves_row.addWidget(self.saves_path_edit, 1)
+        saves_row.addWidget(btn_saves_dir)
+        saves_holder = QWidget()
+        saves_holder.setLayout(saves_row)
+        form.addRow(tr("dlg.emu.saves_row", "Saves / Memcards Folder:"), saves_holder)
+
+        self.states_path_edit = QLineEdit()
+        self.states_path_edit.setPlaceholderText(
+            tr("dlg.emu.states_placeholder", "Auto-detect savestates folder from emulator…")
+        )
+        btn_states_dir = QPushButton(tr("dlg.btn.browse", "Browse…"))
+        btn_states_dir.clicked.connect(self._pick_states_dir)
+        states_row = QHBoxLayout()
+        states_row.setContentsMargins(0, 0, 0, 0)
+        states_row.addWidget(self.states_path_edit, 1)
+        states_row.addWidget(btn_states_dir)
+        states_holder = QWidget()
+        states_holder.setLayout(states_row)
+        form.addRow(tr("dlg.emu.states_row", "Savestates Folder:"), states_holder)
+
         lockout_hint = QLabel(
             tr(
                 "dlg.emu.lockout_hint",
@@ -2003,6 +2169,8 @@ class EmulatorDialog(QDialog):
                 self.exit_loading_time_spin.setValue(float(existing.get("exit_loading_time", 1.0) if existing.get("exit_loading_time") is not None else 1.0))
             except Exception:
                 self.exit_loading_time_spin.setValue(1.0)
+            self.saves_path_edit.setText(str(existing.get("saves_path") or ""))
+            self.states_path_edit.setText(str(existing.get("states_path") or ""))
 
     def _load_presets(self):
         try:
@@ -2053,6 +2221,26 @@ class EmulatorDialog(QDialog):
         )
         if path:
             self.exe.setText(path)
+
+    def _pick_saves_dir(self):
+        cur = self.saves_path_edit.text().strip()
+        base = cur if (cur and Path(cur).is_dir()) else (str(Path(self.exe.text().strip()).parent) if self.exe.text().strip() else "")
+        d = QFileDialog.getExistingDirectory(self, tr("dlg.emu.pick_saves_title", "Select Saves / Memory Cards folder"), base)
+        if d:
+            self.saves_path_edit.setText(d.replace("\\", "/"))
+
+    def _pick_states_dir(self):
+        cur = self.states_path_edit.text().strip()
+        base = cur if (cur and Path(cur).is_dir()) else (str(Path(self.exe.text().strip()).parent) if self.exe.text().strip() else "")
+        d = QFileDialog.getExistingDirectory(self, tr("dlg.emu.pick_states_title", "Select Savestates folder"), base)
+        if d:
+            self.states_path_edit.setText(d.replace("\\", "/"))
+
+    def save_path_options(self) -> dict[str, str]:
+        return {
+            "saves_path": self.saves_path_edit.text().strip().replace("\\", "/") if hasattr(self, "saves_path_edit") else "",
+            "states_path": self.states_path_edit.text().strip().replace("\\", "/") if hasattr(self, "states_path_edit") else "",
+        }
 
     def _run_emulator_standalone(self):
         """Abre el ejecutable del emulador limpio para configurar controles/opciones."""
@@ -2465,6 +2653,7 @@ class EmulatorManagerWidget(QWidget):
                     bezel_fade=fade,
                     loading_time=load_t,
                     exit_loading_time=exit_load_t,
+                    **dialog.save_path_options(),
                 )
                 self.refresh()
                 self.emulators_changed.emit()
@@ -2506,6 +2695,7 @@ class EmulatorManagerWidget(QWidget):
                     bezel_fade=fade,
                     loading_time=load_t,
                     exit_loading_time=exit_load_t,
+                    **dialog.save_path_options(),
                 )
                 self.refresh()
                 self.emulators_changed.emit()

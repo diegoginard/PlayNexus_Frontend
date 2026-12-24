@@ -27,6 +27,13 @@ from playnexus.services.scraper.systems import clean_rom_search_title, normalize
 
 FFMPEG_PATH_SETTING_KEY = "toolkit_ffmpeg_path"
 DEFAULT_FFMPEG_REL_PATH = "tools/ffmpeg/ffmpeg.exe"
+CHDMAN_PATH_SETTING_KEY = "toolkit_chdman_path"
+DEFAULT_CHDMAN_REL_PATH = "tools/chdman/chdman.exe"
+DOLPHINTOOL_PATH_SETTING_KEY = "toolkit_dolphintool_path"
+DEFAULT_DOLPHINTOOL_REL_PATH = "tools/dolphin/DolphinTool.exe"
+
+CHD_SOURCE_EXTS: tuple[str, ...] = (".cue", ".gdi", ".iso", ".toc")
+RVZ_SOURCE_EXTS: tuple[str, ...] = (".iso", ".gcm", ".wbfs", ".gcz", ".ciso")
 
 DEFAULT_1G1R_REGION_ORDER: tuple[str, ...] = (
     "USA",
@@ -187,6 +194,131 @@ def save_ffmpeg_path(db, path: str | Path) -> str:
     return clean
 
 
+def resolve_chdman_path(db=None) -> str:
+    """Resuelve la ruta de `chdman` (setting -> tools/chdman -> carpetas de emuladores MAME -> PATH)."""
+    base = Path(APP_DIR)
+    exe_names = ("chdman.exe", "chdman") if os.name == "nt" else ("chdman", "chdman.exe")
+    candidates: list[Path] = []
+
+    if db is not None and hasattr(db, "get_setting"):
+        saved = str(db.get_setting(CHDMAN_PATH_SETTING_KEY, DEFAULT_CHDMAN_REL_PATH) or "").strip()
+        if saved:
+            sp = Path(saved)
+            for root in ([sp] if sp.is_absolute() else [base / sp, sp]):
+                if root.is_dir():
+                    for en in exe_names:
+                        candidates.append(root / en)
+                else:
+                    candidates.append(root)
+
+    for rel in ("tools/chdman", "tools", "chdman"):
+        for en in exe_names:
+            candidates.append(base / rel / en)
+    for en in exe_names:
+        candidates.append(base / en)
+
+    if db is not None and hasattr(db, "get_emulators"):
+        try:
+            for emu in db.get_emulators():
+                ep = str(emu.get("executable") or "").strip()
+                if ep:
+                    edir = Path(ep).parent
+                    if edir.is_dir():
+                        for en in exe_names:
+                            candidates.append(edir / en)
+        except Exception:
+            pass
+
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand.resolve())
+        except OSError:
+            continue
+
+    w = shutil.which("chdman")
+    return str(Path(w).resolve()) if (w and Path(w).exists()) else (w or "")
+
+
+def save_chdman_path(db, path: str | Path) -> str:
+    clean = str(path or "").strip()
+    if clean:
+        p = Path(clean)
+        if p.is_dir():
+            for sub in (p / "chdman.exe", p / "chdman"):
+                if sub.is_file():
+                    clean = str(sub.resolve())
+                    break
+        elif p.is_file():
+            clean = str(p.resolve())
+    if db is not None and hasattr(db, "set_setting"):
+        db.set_setting(CHDMAN_PATH_SETTING_KEY, clean)
+    return clean
+
+
+def resolve_dolphintool_path(db=None) -> str:
+    """Resuelve la ruta de `DolphinTool` (setting -> tools/dolphin -> emulador Dolphin -> PATH)."""
+    base = Path(APP_DIR)
+    exe_names = ("DolphinTool.exe", "dolphintool.exe", "dolphin-tool") if os.name == "nt" else ("dolphin-tool", "DolphinTool", "DolphinTool.exe")
+    candidates: list[Path] = []
+
+    if db is not None and hasattr(db, "get_setting"):
+        saved = str(db.get_setting(DOLPHINTOOL_PATH_SETTING_KEY, DEFAULT_DOLPHINTOOL_REL_PATH) or "").strip()
+        if saved:
+            sp = Path(saved)
+            for root in ([sp] if sp.is_absolute() else [base / sp, sp]):
+                if root.is_dir():
+                    for en in exe_names:
+                        candidates.append(root / en)
+                else:
+                    candidates.append(root)
+
+    for rel in ("tools/dolphin", "tools/dolphintool", "tools"):
+        for en in exe_names:
+            candidates.append(base / rel / en)
+
+    if db is not None and hasattr(db, "get_emulators"):
+        try:
+            for emu in db.get_emulators():
+                ep = str(emu.get("executable") or "").strip()
+                if ep:
+                    edir = Path(ep).parent
+                    if edir.is_dir():
+                        for en in exe_names:
+                            candidates.append(edir / en)
+        except Exception:
+            pass
+
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand.resolve())
+        except OSError:
+            continue
+
+    for wname in ("DolphinTool", "dolphin-tool"):
+        w = shutil.which(wname)
+        if w:
+            return str(Path(w).resolve()) if Path(w).exists() else w
+    return ""
+
+
+def save_dolphintool_path(db, path: str | Path) -> str:
+    clean = str(path or "").strip()
+    if clean:
+        p = Path(clean)
+        if p.is_dir():
+            for sub in (p / "DolphinTool.exe", p / "dolphin-tool"):
+                if sub.is_file():
+                    clean = str(sub.resolve())
+                    break
+        elif p.is_file():
+            clean = str(p.resolve())
+    if db is not None and hasattr(db, "set_setting"):
+        db.set_setting(DOLPHINTOOL_PATH_SETTING_KEY, clean)
+    return clean
+
+
 def detect_toolkit_capabilities(db=None) -> dict[str, Any]:
     """Informa qué dependencias opcionales están listas y guía al usuario si falta alguna."""
     pil_ok = False
@@ -200,6 +332,8 @@ def detect_toolkit_capabilities(db=None) -> dict[str, Any]:
         pil_ok = False
 
     ffmpeg_path, ffprobe_path = resolve_ffmpeg_paths(db)
+    chdman_path = resolve_chdman_path(db)
+    dolphintool_path = resolve_dolphintool_path(db)
     qtpdf_ok = is_qtpdf_available()
 
     notices: list[str] = []
@@ -232,6 +366,10 @@ def detect_toolkit_capabilities(db=None) -> dict[str, Any]:
         "ffmpeg_path": ffmpeg_path,
         "ffprobe_available": bool(ffprobe_path),
         "ffprobe_path": ffprobe_path,
+        "chdman_available": bool(chdman_path),
+        "chdman_path": chdman_path,
+        "dolphintool_available": bool(dolphintool_path),
+        "dolphintool_path": dolphintool_path,
         "qtpdf_available": qtpdf_ok,
         "notices": notices,
     }
@@ -1342,3 +1480,422 @@ def move_duplicate_roms_to_folder(
         "removed_from_list": len(removed_ids),
         "errors": errors,
     }
+
+
+# ------------------------------------------------------------------
+# 5. COMPRESOR MASIVO DE IMÁGENES DE DISCO A CHD Y RVZ
+# ------------------------------------------------------------------
+_CUE_FILE_RE = re.compile(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))', re.IGNORECASE)
+
+
+@dataclass
+class DiscCompressionCandidate:
+    source_path: str
+    filename: str
+    ext: str
+    total_bytes: int
+    companion_files: list[str] = field(default_factory=list)
+    target_path: str = ""
+    already_exists: bool = False
+    linked_game_ids: list[int] = field(default_factory=list)
+
+
+def parse_disc_companion_tracks(descriptor_path: str | Path) -> list[Path]:
+    """Extrae las pistas (.bin/.raw/.wav/.iso) referenciadas dentro de un archivo `.cue` o `.gdi`."""
+    p = Path(descriptor_path)
+    ext = p.suffix.lower()
+    parent = p.parent
+    tracks: list[Path] = []
+    seen: set[str] = set()
+    if not p.is_file() or ext not in (".cue", ".gdi"):
+        return tracks
+
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return tracks
+
+    if ext == ".cue":
+        for line in text.splitlines():
+            m = _CUE_FILE_RE.match(line)
+            if not m:
+                continue
+            raw_name = (m.group(1) or m.group(2) or "").strip()
+            if not raw_name:
+                continue
+            cand = (parent / raw_name) if not Path(raw_name).is_absolute() else Path(raw_name)
+            if not cand.is_file():
+                cand = parent / Path(raw_name).name
+            if cand.is_file():
+                nk = os.path.normcase(os.path.abspath(str(cand)))
+                if nk not in seen:
+                    seen.add(nk)
+                    tracks.append(cand)
+    elif ext == ".gdi":
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        for ln in lines[1:]:
+            # Formato GDI: track_num lba type sector_size filename offset
+            q_match = re.search(r'"([^"]+)"', ln)
+            if q_match:
+                raw_name = q_match.group(1).strip()
+            else:
+                parts = ln.split()
+                raw_name = parts[4].strip() if len(parts) >= 5 else ""
+            if not raw_name:
+                continue
+            cand = parent / Path(raw_name).name
+            if cand.is_file():
+                nk = os.path.normcase(os.path.abspath(str(cand)))
+                if nk not in seen:
+                    seen.add(nk)
+                    tracks.append(cand)
+    return tracks
+
+
+def scan_disc_compression_candidates(
+    folders: list[str | Path] | str | Path,
+    profile: str = "chd_auto",  # "chd_auto" | "chd_cd" | "chd_dvd" | "rvz"
+    recursive: bool = True,
+    skip_existing_output: bool = True,
+    db=None,
+) -> list[DiscCompressionCandidate]:
+    """
+    Escanea una o más carpetas buscando imágenes de disco candidatas para comprimir a `.chd` o `.rvz`,
+    calculando el peso real total (incluyendo pistas `.bin`/`.raw` de `.cue` y `.gdi`) y detectando
+    vínculos existentes en las listas de PlayNexus.
+    """
+    if isinstance(folders, (str, Path)):
+        folder_list = [Path(folders)]
+    else:
+        folder_list = [Path(f) for f in folders if str(f).strip()]
+
+    is_rvz = profile.lower() == "rvz"
+    valid_exts = RVZ_SOURCE_EXTS if is_rvz else CHD_SOURCE_EXTS
+    out_ext = ".rvz" if is_rvz else ".chd"
+
+    # Mapa rápido de rom_path -> [game_id, ...] en toda la biblioteca PlayNexus
+    rom_map: dict[str, list[int]] = {}
+    if db is not None and hasattr(db, "get_lists") and hasattr(db, "get_games"):
+        try:
+            for lst in db.get_lists(with_counts=False):
+                if lst.get("list_type") in ("menu", "filtered"):
+                    continue
+                for g in db.get_games(int(lst["id"]), enriched=False):
+                    rp = str(g.get("rom_path") or "").strip()
+                    if rp:
+                        nk = os.path.normcase(os.path.abspath(rp))
+                        rom_map.setdefault(nk, []).append(int(g["id"]))
+        except Exception:
+            pass
+
+    discovered: list[Path] = []
+    seen_files: set[str] = set()
+    for root in folder_list:
+        if not root.is_dir():
+            continue
+        if recursive:
+            for dp, dirnames, fns in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d.lower() not in ("_orig_discs", "_duplicates")]
+                for fn in fns:
+                    p = Path(dp) / fn
+                    if p.suffix.lower() in valid_exts:
+                        nk = os.path.normcase(os.path.abspath(str(p)))
+                        if nk not in seen_files:
+                            seen_files.add(nk)
+                            discovered.append(p)
+        else:
+            for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
+                if p.is_file() and p.suffix.lower() in valid_exts:
+                    nk = os.path.normcase(os.path.abspath(str(p)))
+                    if nk not in seen_files:
+                        seen_files.add(nk)
+                        discovered.append(p)
+
+    # Primero recolectar todas las pistas referenciadas por .cue/.gdi para no duplicar un .iso hijo
+    referenced_by_cue_gdi: set[str] = set()
+    companions_cache: dict[str, list[Path]] = {}
+    if not is_rvz:
+        for p in discovered:
+            if p.suffix.lower() in (".cue", ".gdi"):
+                nk = os.path.normcase(os.path.abspath(str(p)))
+                comps = parse_disc_companion_tracks(p)
+                companions_cache[nk] = comps
+                for cp in comps:
+                    referenced_by_cue_gdi.add(os.path.normcase(os.path.abspath(str(cp))))
+
+    candidates: list[DiscCompressionCandidate] = []
+    for p in sorted(discovered, key=lambda x: str(x).lower()):
+        nk = os.path.normcase(os.path.abspath(str(p)))
+        if nk in referenced_by_cue_gdi:
+            continue
+        target = p.with_suffix(out_ext)
+        exists = target.is_file()
+        if skip_existing_output and exists:
+            continue
+
+        comps = companions_cache.get(nk, [])
+        try:
+            total_b = int(p.stat().st_size) + sum(int(c.stat().st_size) for c in comps if c.is_file())
+        except OSError:
+            total_b = 0
+
+        linked_ids = list(rom_map.get(nk, []))
+        for cp in comps:
+            cnk = os.path.normcase(os.path.abspath(str(cp)))
+            for gid in rom_map.get(cnk, []):
+                if gid not in linked_ids:
+                    linked_ids.append(gid)
+
+        candidates.append(
+            DiscCompressionCandidate(
+                source_path=str(p),
+                filename=p.name,
+                ext=p.suffix.lower(),
+                total_bytes=total_b,
+                companion_files=[str(c) for c in comps],
+                target_path=str(target),
+                already_exists=exists,
+                linked_game_ids=linked_ids,
+            )
+        )
+    return candidates
+
+
+def build_disc_compression_command(
+    source_path: str | Path,
+    dest_path: str | Path,
+    profile: str,
+    chdman_path: str = "",
+    dolphintool_path: str = "",
+    source_total_bytes: int = 0,
+) -> list[str]:
+    """Construye la línea de comandos exacta para `chdman` o `DolphinTool`."""
+    src = Path(source_path)
+    dst = Path(dest_path)
+    prof = profile.lower().strip()
+    if prof == "rvz":
+        if not dolphintool_path:
+            raise FileNotFoundError(tr("svc.toolkit.err_no_dolphintool", "DolphinTool executable not configured."))
+        return [
+            dolphintool_path,
+            "convert",
+            "-i",
+            str(src),
+            "-o",
+            str(dst),
+            "-f",
+            "rvz",
+            "-b",
+            "131072",
+            "-c",
+            "zstd",
+            "-l",
+            "5",
+        ]
+
+    if not chdman_path:
+        raise FileNotFoundError(tr("svc.toolkit.err_no_chdman", "chdman executable not configured."))
+    ext = src.suffix.lower()
+    if prof == "chd_dvd":
+        subcmd = "createdvd"
+    elif prof == "chd_cd":
+        subcmd = "createcd"
+    else:
+        # Auto: .cue / .gdi / .toc siempre son CD/GD; .iso >= 850 MB se trata como DVD
+        dvd_threshold = 850 * 1024 * 1024
+        sz = source_total_bytes if source_total_bytes > 0 else (int(src.stat().st_size) if src.is_file() else 0)
+        subcmd = "createdvd" if (ext == ".iso" and sz >= dvd_threshold) else "createcd"
+    return [chdman_path, subcmd, "-i", str(src), "-o", str(dst), "-f"]
+
+
+def update_compressed_rom_in_db(db, old_paths: list[str], new_rom_path: str) -> int:
+    """
+    Actualiza `rom_path` en todas las listas de PlayNexus que apunten al archivo original
+    y agrega la nueva extensión (`.chd` / `.rvz`) a `allowed_extensions` de la lista si faltaba.
+    """
+    if db is None:
+        return 0
+    wanted = {os.path.normcase(os.path.abspath(p)) for p in old_paths if p}
+    if not wanted:
+        return 0
+    norm_new = str(new_rom_path).replace("\\", "/")
+    new_ext = Path(new_rom_path).suffix.lower()
+    updated_count = 0
+    touched_list_ids: set[int] = set()
+
+    for lst in db.get_lists(with_counts=False):
+        lid = int(lst["id"])
+        for g in db.get_games(lid, enriched=False):
+            rp = str(g.get("rom_path") or "").strip()
+            if not rp:
+                continue
+            if os.path.normcase(os.path.abspath(rp)) in wanted:
+                db.update_game(int(g["id"]), rom_path=norm_new)
+                updated_count += 1
+                touched_list_ids.add(lid)
+                if g.get("origin_list_id"):
+                    touched_list_ids.add(int(g["origin_list_id"]))
+
+    if new_ext:
+        for lid in touched_list_ids:
+            lrow = db.get_list(lid)
+            if not lrow or lrow.get("list_type") != "games":
+                continue
+            cur_exts = [e.strip().lower() for e in str(lrow.get("allowed_extensions") or "").split(";") if e.strip()]
+            if cur_exts and new_ext not in cur_exts:
+                new_allow = str(lrow.get("allowed_extensions") or "").rstrip(";") + f";{new_ext}"
+                db.update_list(lid, allowed_extensions=new_allow)
+            if lrow.get("list_type") == "games":
+                try:
+                    for fl in db.get_lists(with_counts=False):
+                        if fl.get("list_type") == "filtered" and fl.get("source_list_id") == lid:
+                            sync_filtered_list_games(db, int(fl["id"]))
+                except Exception:
+                    pass
+
+    return updated_count
+
+
+def compress_disc_image(
+    candidate: DiscCompressionCandidate,
+    profile: str = "chd_auto",
+    chdman_path: str = "",
+    dolphintool_path: str = "",
+    after_action: str = "move_backup",  # "keep" | "move_backup" | "delete"
+    update_db: bool = True,
+    db=None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """
+    Ejecuta la compresión de una imagen de disco a `.chd` o `.rvz` de forma atómica
+    (`.__disc_tmp__` -> destino final), gestiona originales y actualiza rutas en PlayNexus.
+    """
+    src = Path(candidate.source_path)
+    if not src.is_file():
+        return {
+            "source_path": candidate.source_path,
+            "status": "error",
+            "message": tr("svc.toolkit.opt_missing_file", "File does not exist"),
+            "bytes_before": candidate.total_bytes,
+            "bytes_after": 0,
+            "db_updated": 0,
+        }
+
+    out_ext = ".rvz" if profile.lower() == "rvz" else ".chd"
+    dest = Path(candidate.target_path) if candidate.target_path else src.with_suffix(out_ext)
+    tmp_dest = dest.with_name(f"{dest.stem}.__disc_tmp__{out_ext}")
+    if tmp_dest.exists():
+        try:
+            _unlink_with_retry(tmp_dest)
+        except OSError:
+            pass
+
+    try:
+        cmd = build_disc_compression_command(
+            source_path=src,
+            dest_path=tmp_dest,
+            profile=profile,
+            chdman_path=chdman_path,
+            dolphintool_path=dolphintool_path,
+            source_total_bytes=candidate.total_bytes,
+        )
+    except Exception as exc:
+        return {
+            "source_path": str(src),
+            "status": "error",
+            "message": str(exc),
+            "bytes_before": candidate.total_bytes,
+            "bytes_after": 0,
+            "db_updated": 0,
+        }
+
+    proc: subprocess.Popen | None = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_subprocess_creation_flags(),
+        )
+        output_tail: list[str] = []
+        while proc.poll() is None:
+            if cancel_check and cancel_check():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                if tmp_dest.exists():
+                    _unlink_with_retry(tmp_dest)
+                return {
+                    "source_path": str(src),
+                    "status": "cancelled",
+                    "message": tr("svc.toolkit.disc_cancelled", "Cancelled by user"),
+                    "bytes_before": candidate.total_bytes,
+                    "bytes_after": 0,
+                    "db_updated": 0,
+                }
+            time.sleep(0.12)
+
+        rem_out, _ = proc.communicate()
+        if rem_out:
+            output_tail = [ln.strip() for ln in rem_out.splitlines() if ln.strip()][-4:]
+
+        if proc.returncode != 0 or not tmp_dest.is_file() or tmp_dest.stat().st_size <= 512:
+            if tmp_dest.exists():
+                _unlink_with_retry(tmp_dest)
+            err_detail = " | ".join(output_tail) if output_tail else f"exit code {proc.returncode}"
+            return {
+                "source_path": str(src),
+                "status": "error",
+                "message": err_detail,
+                "bytes_before": candidate.total_bytes,
+                "bytes_after": 0,
+                "db_updated": 0,
+            }
+
+        os.replace(tmp_dest, dest)
+        bytes_after = int(dest.stat().st_size)
+
+        all_orig_files = [src] + [Path(cp) for cp in candidate.companion_files if Path(cp).is_file()]
+        db_updated = 0
+        if update_db and db is not None:
+            db_updated = update_compressed_rom_in_db(db, [str(p) for p in all_orig_files], str(dest))
+
+        if after_action == "move_backup":
+            bak_dir = src.parent / "_orig_discs"
+            bak_dir.mkdir(parents=True, exist_ok=True)
+            for orig_f in all_orig_files:
+                if orig_f.is_file():
+                    shutil.move(str(orig_f), str(bak_dir / orig_f.name))
+        elif after_action == "delete":
+            for orig_f in all_orig_files:
+                if orig_f.is_file():
+                    _unlink_with_retry(orig_f)
+
+        return {
+            "source_path": str(src),
+            "output_path": str(dest),
+            "status": "compressed",
+            "bytes_before": candidate.total_bytes,
+            "bytes_after": bytes_after,
+            "db_updated": db_updated,
+            "message": dest.name,
+        }
+    except Exception as exc:
+        if tmp_dest.exists():
+            try:
+                _unlink_with_retry(tmp_dest)
+            except OSError:
+                pass
+        return {
+            "source_path": str(src),
+            "status": "error",
+            "message": str(exc),
+            "bytes_before": candidate.total_bytes,
+            "bytes_after": 0,
+            "db_updated": 0,
+        }

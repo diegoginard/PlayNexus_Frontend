@@ -27,6 +27,7 @@ from playnexus.services.media import resolve_game_media, find_media_file, VIDEO_
 from playnexus.services.hyperspin_theme import (
     HyperSpinLayerSpec,
     compute_hyperspin_layer_transform,
+    decode_swf_clip,
     decode_swf_image,
 )
 from playnexus.ui.shaders import (
@@ -575,7 +576,11 @@ class LayoutCanvasWidget(QWidget):
                         return self._pixmap_cache[cache_key]
                     if c_str.lower().endswith(".swf"):
                         try:
-                            qimg = decode_swf_image(c.read_bytes())
+                            clip = decode_swf_clip(c.read_bytes())
+                            if clip is not None and clip.is_animated and self._is_previewing_anim:
+                                qimg, _rev = clip.render_frame(self._anim_time)
+                                return QPixmap.fromImage(qimg) if (qimg is not None and not qimg.isNull()) else None
+                            qimg = clip.first_image() if clip is not None else None
                             pix = QPixmap.fromImage(qimg) if (qimg is not None and not qimg.isNull()) else QPixmap()
                         except Exception:
                             pix = QPixmap()

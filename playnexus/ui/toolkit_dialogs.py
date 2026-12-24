@@ -33,17 +33,23 @@ from PySide6.QtWidgets import (
 )
 
 from playnexus.i18n import tr
+from playnexus.services.library import parse_rom_folders
 from playnexus.services.rom_toolkit import (
     DEFAULT_1G1R_REGION_ORDER,
+    DiscCompressionCandidate,
     DuplicateGroup,
     analyze_1g1r_duplicates,
+    compress_disc_image,
     create_filtered_1g1r_list,
     detect_toolkit_capabilities,
     move_duplicate_roms_to_folder,
     normalize_video_file,
     optimize_images_folder,
     remove_duplicates_from_list,
+    save_chdman_path,
+    save_dolphintool_path,
     save_ffmpeg_path,
+    scan_disc_compression_candidates,
     scan_video_candidates,
     tag_1g1r_duplicates,
 )
@@ -240,6 +246,83 @@ class _VideoNormalizeWorker(QThread):
         )
 
 
+class _DiscCompressWorker(QThread):
+    item_started = Signal(int, int, str)
+    item_done = Signal(int, int, dict)
+    finished_all = Signal(dict)
+
+    def __init__(
+        self,
+        candidates: list[DiscCompressionCandidate],
+        profile: str,
+        chdman_path: str,
+        dolphintool_path: str,
+        after_action: str,
+        update_db: bool,
+        db,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.candidates = list(candidates)
+        self.profile = profile
+        self.chdman_path = chdman_path
+        self.dolphintool_path = dolphintool_path
+        self.after_action = after_action
+        self.update_db = update_db
+        self.db = db
+        self._cancel = threading.Event()
+
+    def request_cancel(self):
+        self._cancel.set()
+
+    def run(self):
+        total = len(self.candidates)
+        compressed = 0
+        errors = 0
+        cancelled = False
+        bytes_saved = 0
+        db_updated_total = 0
+
+        for idx, cand in enumerate(self.candidates, start=1):
+            if self._cancel.is_set():
+                cancelled = True
+                break
+            self.item_started.emit(idx, total, cand.filename)
+            res = compress_disc_image(
+                cand,
+                profile=self.profile,
+                chdman_path=self.chdman_path,
+                dolphintool_path=self.dolphintool_path,
+                after_action=self.after_action,
+                update_db=self.update_db,
+                db=self.db,
+                cancel_check=self._cancel.is_set,
+            )
+            st = res.get("status")
+            if st == "compressed":
+                compressed += 1
+                bytes_saved += int(res.get("bytes_before", 0)) - int(res.get("bytes_after", 0))
+                db_updated_total += int(res.get("db_updated", 0))
+            elif st == "cancelled":
+                cancelled = True
+                self.item_done.emit(idx, total, res)
+                break
+            else:
+                errors += 1
+            self.item_done.emit(idx, total, res)
+
+        self.finished_all.emit(
+            {
+                "total": total,
+                "compressed": compressed,
+                "errors": errors,
+                "cancelled": cancelled,
+                "bytes_saved": bytes_saved,
+                "db_updated": db_updated_total,
+            }
+        )
+
+
 class RomToolkitDialog(QDialog):
     """Ventana modal unificada de Pro Toolkit para optimización de media y auditoría 1G1R."""
 
@@ -254,6 +337,8 @@ class RomToolkitDialog(QDialog):
         self._img_opt_worker: _ImageOptimizeWorker | None = None
         self._video_scan_worker: _VideoScanWorker | None = None
         self._video_worker: _VideoNormalizeWorker | None = None
+        self._disc_worker: _DiscCompressWorker | None = None
+        self._disc_candidates: list[DiscCompressionCandidate] = []
         self._video_row_by_path: dict[str, int] = {}
         self._dup_analysis: dict = {}
 
@@ -266,7 +351,7 @@ class RomToolkitDialog(QDialog):
         self._refresh_capabilities_banner()
 
     def _stop_all_workers(self):
-        for w in (self._img_opt_worker, self._video_scan_worker, self._video_worker):
+        for w in (self._img_opt_worker, self._video_scan_worker, self._video_worker, self._disc_worker):
             if w and w.isRunning():
                 w.request_cancel()
                 w.wait(2000)
@@ -314,6 +399,7 @@ class RomToolkitDialog(QDialog):
         self.tabs.addTab(self._build_optimize_images_tab(), tr("toolkit_dlg.tab_optimize_img", "🖼 Optimize Images"))
         self.tabs.addTab(self._build_video_tab(), tr("toolkit_dlg.tab_video", "🎞 Normalize Videos (ffmpeg)"))
         self.tabs.addTab(self._build_1g1r_tab(), tr("toolkit_dlg.tab_1g1r", "🧬 1G1R / Duplicates Auditor"))
+        self.tabs.addTab(self._build_disc_compressor_tab(), tr("toolkit_dlg.tab_disc_comp", "💿 CHD / RVZ Compressor"))
         root.addWidget(self.tabs, 1)
 
         # Pie
@@ -342,6 +428,16 @@ class RomToolkitDialog(QDialog):
             if caps["qtpdf_available"]
             else tr("toolkit_dlg.cap_qtpdf_fallback", "QtPdf: ⚠ External viewer fallback")
         )
+        chd_badge = (
+            tr("toolkit_dlg.cap_chdman_ready", "chdman: ✅ Ready")
+            if caps.get("chdman_available")
+            else tr("toolkit_dlg.cap_chdman_missing", "chdman: ⚠ Not configured")
+        )
+        rvz_badge = (
+            tr("toolkit_dlg.cap_dolphintool_ready", "DolphinTool: ✅ Ready")
+            if caps.get("dolphintool_available")
+            else tr("toolkit_dlg.cap_dolphintool_missing", "DolphinTool: ⚠ Not configured")
+        )
 
         lines = [
             tr(
@@ -350,7 +446,7 @@ class RomToolkitDialog(QDialog):
                 pil=pil_badge,
                 ff=ff_badge,
                 pdf=pdf_badge,
-            )
+            ) + f" &nbsp;·&nbsp; {chd_badge} &nbsp;·&nbsp; {rvz_badge}"
         ]
         if not caps["ffmpeg_available"]:
             lines.append(
@@ -366,6 +462,8 @@ class RomToolkitDialog(QDialog):
             self.btn_video_normalize.setEnabled(bool(caps["ffmpeg_available"]) and self.video_table.rowCount() > 0)
         if hasattr(self, "video_ffmpeg_notice"):
             self.video_ffmpeg_notice.setVisible(not caps["ffmpeg_available"])
+        if hasattr(self, "_sync_disc_tool_controls"):
+            self._sync_disc_tool_controls()
 
     def _pick_ffmpeg_executable(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -1362,3 +1460,375 @@ class RomToolkitDialog(QDialog):
                 err_note=err_note,
             ),
         )
+
+    # ------------------------------------------------------------------
+    # TAB 4: COMPRESOR MASIVO ISO / CUE / GDI → CHD & RVZ
+    # ------------------------------------------------------------------
+    def _build_disc_compressor_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setSpacing(10)
+
+        tools_grp = QGroupBox(tr("toolkit_dlg.disc_tools_group", "Compression Binaries (chdman / DolphinTool)"))
+        tools_lay = QHBoxLayout(tools_grp)
+        tools_lay.setSpacing(10)
+
+        self.lbl_disc_tools_status = QLabel("")
+        self.lbl_disc_tools_status.setWordWrap(True)
+        self.lbl_disc_tools_status.setStyleSheet("color: #cbd5e1; font-size: 9pt;")
+        tools_lay.addWidget(self.lbl_disc_tools_status, 1)
+
+        btn_pick_chdman = QPushButton(tr("toolkit_dlg.btn_pick_chdman", "📁 Locate chdman.exe…"))
+        btn_pick_chdman.clicked.connect(self._pick_chdman_executable)
+        tools_lay.addWidget(btn_pick_chdman)
+
+        btn_pick_dolphin = QPushButton(tr("toolkit_dlg.btn_pick_dolphintool", "📁 Locate DolphinTool.exe…"))
+        btn_pick_dolphin.clicked.connect(self._pick_dolphintool_executable)
+        tools_lay.addWidget(btn_pick_dolphin)
+        lay.addWidget(tools_grp)
+
+        cfg_grp = QGroupBox(tr("toolkit_dlg.disc_cfg_group", "Source Folder, Compression Format & Library Sync"))
+        form = QFormLayout(cfg_grp)
+        form.setSpacing(8)
+
+        src_row = QHBoxLayout()
+        self.disc_folder_combo = QComboBox()
+        self.disc_folder_combo.setEditable(True)
+        rom_dirs = parse_rom_folders(self.list_row.get("roms_path") or "")
+        for rd in rom_dirs:
+            if Path(rd).is_dir():
+                self.disc_folder_combo.addItem(rd, rd)
+        if self.disc_folder_combo.count() == 0:
+            self.disc_folder_combo.setEditText("")
+        btn_disc_browse = QPushButton(tr("toolkit_dlg.btn_browse", "Browse…"))
+        btn_disc_browse.clicked.connect(self._browse_disc_folder)
+        src_row.addWidget(self.disc_folder_combo, 1)
+        src_row.addWidget(btn_disc_browse)
+        form.addRow(tr("toolkit_dlg.disc_folder_lbl", "ROMs / Discs Folder:"), src_row)
+
+        prof_row = QHBoxLayout()
+        self.disc_profile_combo = QComboBox()
+        self.disc_profile_combo.addItem(
+            tr("toolkit_dlg.disc_prof_chd_auto", "CHD Auto (CD/GD .cue/.gdi + DVD .iso > 850 MB — chdman)"),
+            "chd_auto",
+        )
+        self.disc_profile_combo.addItem(
+            tr("toolkit_dlg.disc_prof_chd_cd", "CHD CD-ROM / GD-ROM (PS1, Saturn, Sega CD, Dreamcast, PCE — createcd)"),
+            "chd_cd",
+        )
+        self.disc_profile_combo.addItem(
+            tr("toolkit_dlg.disc_prof_chd_dvd", "CHD DVD-ROM (PS2, PSP, Xbox — createdvd)"),
+            "chd_dvd",
+        )
+        self.disc_profile_combo.addItem(
+            tr("toolkit_dlg.disc_prof_rvz", "RVZ Lossless Zstandard (GameCube & Wii — DolphinTool)"),
+            "rvz",
+        )
+        self.disc_profile_combo.currentIndexChanged.connect(self._sync_disc_tool_controls)
+
+        self.disc_after_combo = QComboBox()
+        self.disc_after_combo.addItem(
+            tr("toolkit_dlg.disc_after_backup", "Move original .cue/.bin/.iso to _orig_discs/ (Safe)"),
+            "move_backup",
+        )
+        self.disc_after_combo.addItem(
+            tr("toolkit_dlg.disc_after_keep", "Keep original files alongside .chd / .rvz"),
+            "keep",
+        )
+        self.disc_after_combo.addItem(
+            tr("toolkit_dlg.disc_after_delete", "Delete original files after verifying output"),
+            "delete",
+        )
+        prof_row.addWidget(self.disc_profile_combo, 3)
+        prof_row.addSpacing(8)
+        prof_row.addWidget(QLabel(tr("toolkit_dlg.disc_after_lbl", "Originals:")))
+        prof_row.addWidget(self.disc_after_combo, 2)
+        form.addRow(tr("toolkit_dlg.disc_format_lbl", "Format:"), prof_row)
+
+        opts_row = QHBoxLayout()
+        self.disc_recursive_cb = QCheckBox(tr("toolkit_dlg.include_subfolders", "Include subfolders"))
+        self.disc_recursive_cb.setChecked(True)
+        self.disc_skip_existing_cb = QCheckBox(tr("toolkit_dlg.disc_skip_existing", "Skip discs that already have .chd / .rvz"))
+        self.disc_skip_existing_cb.setChecked(True)
+        self.disc_update_db_cb = QCheckBox(
+            tr("toolkit_dlg.disc_update_db", "Automatically update ROM paths & extensions in PlayNexus lists")
+        )
+        self.disc_update_db_cb.setChecked(True)
+        self.disc_update_db_cb.setStyleSheet("font-weight: 600; color: #a5b4fc;")
+        opts_row.addWidget(self.disc_recursive_cb)
+        opts_row.addSpacing(12)
+        opts_row.addWidget(self.disc_skip_existing_cb)
+        opts_row.addSpacing(12)
+        opts_row.addWidget(self.disc_update_db_cb)
+        opts_row.addStretch()
+        form.addRow(tr("toolkit_dlg.options_label", "Options:"), opts_row)
+
+        lay.addWidget(cfg_grp)
+
+        act_row = QHBoxLayout()
+        self.btn_disc_scan = QPushButton(tr("toolkit_dlg.btn_disc_scan", "🔍 Scan Disc Images"))
+        self.btn_disc_scan.clicked.connect(self._scan_disc_candidates)
+
+        self.btn_disc_run = QPushButton(tr("toolkit_dlg.btn_disc_run", "💿 Compress All Listed Discs"))
+        self.btn_disc_run.setStyleSheet("font-weight: 700;")
+        self.btn_disc_run.setEnabled(False)
+        self.btn_disc_run.clicked.connect(self._start_disc_compression)
+
+        self.btn_disc_cancel = QPushButton(tr("toolkit_dlg.btn_cancel", "⏹ Cancel"))
+        self.btn_disc_cancel.setEnabled(False)
+        self.btn_disc_cancel.clicked.connect(self._cancel_disc_compression)
+
+        act_row.addWidget(self.btn_disc_scan)
+        act_row.addWidget(self.btn_disc_run)
+        act_row.addWidget(self.btn_disc_cancel)
+        act_row.addStretch()
+        lay.addLayout(act_row)
+
+        self.disc_progress = QProgressBar()
+        self.disc_progress.setVisible(False)
+        lay.addWidget(self.disc_progress)
+
+        self.disc_summary_lbl = QLabel(
+            tr(
+                "toolkit_dlg.disc_ready_summary",
+                "Scan a ROM folder to find uncompressed .cue/.bin, .gdi, .iso, .gcm or .wbfs disc images.",
+            )
+        )
+        self.disc_summary_lbl.setStyleSheet("color: #93c5fd; font-weight: 600;")
+        lay.addWidget(self.disc_summary_lbl)
+
+        self.disc_table = QTableWidget(0, 5)
+        self.disc_table.setHorizontalHeaderLabels(
+            [
+                tr("toolkit_dlg.col_file", "File"),
+                tr("toolkit_dlg.disc_col_tracks", "Tracks / Type"),
+                tr("toolkit_dlg.disc_col_orig_size", "Original Size"),
+                tr("toolkit_dlg.disc_col_linked", "PlayNexus Link"),
+                tr("toolkit_dlg.col_status", "Status"),
+            ]
+        )
+        configure_details_table(self.disc_table, col_widths=(300, 140, 130, 150, 220))
+        lay.addWidget(self.disc_table, 1)
+
+        return w
+
+    def _sync_disc_tool_controls(self):
+        caps = getattr(self, "_caps", None) or detect_toolkit_capabilities(self.db)
+        chd_p = caps.get("chdman_path") or ""
+        dol_p = caps.get("dolphintool_path") or ""
+        chd_txt = (
+            f"<b>chdman:</b> <span style='color:#4ade80;'>✅ {Path(chd_p).name}</span>"
+            if chd_p
+            else f"<b>chdman:</b> <span style='color:#fbbf24;'>⚠ {tr('toolkit_dlg.not_found_short', 'Not found (place in tools/chdman/ or MAME folder)')}</span>"
+        )
+        dol_txt = (
+            f"<b>DolphinTool:</b> <span style='color:#4ade80;'>✅ {Path(dol_p).name}</span>"
+            if dol_p
+            else f"<b>DolphinTool:</b> <span style='color:#fbbf24;'>⚠ {tr('toolkit_dlg.dolphin_not_found_short', 'Not found (place in tools/dolphin/ or Dolphin folder)')}</span>"
+        )
+        if hasattr(self, "lbl_disc_tools_status"):
+            self.lbl_disc_tools_status.setText(f"{chd_txt} &nbsp;&nbsp;·&nbsp;&nbsp; {dol_txt}")
+
+        if hasattr(self, "btn_disc_run") and hasattr(self, "disc_profile_combo"):
+            is_rvz = self.disc_profile_combo.currentData() == "rvz"
+            tool_ok = bool(dol_p) if is_rvz else bool(chd_p)
+            running = bool(self._disc_worker and self._disc_worker.isRunning())
+            self.btn_disc_run.setEnabled(tool_ok and bool(self._disc_candidates) and not running)
+
+    def _pick_chdman_executable(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("toolkit_dlg.pick_chdman_title", "Select chdman executable"),
+            "",
+            "chdman (chdman.exe chdman);;All files (*.*)",
+        )
+        if path:
+            save_chdman_path(self.db, path)
+            self._refresh_capabilities_banner()
+
+    def _pick_dolphintool_executable(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("toolkit_dlg.pick_dolphintool_title", "Select DolphinTool executable"),
+            "",
+            "DolphinTool (DolphinTool.exe dolphin-tool);;All files (*.*)",
+        )
+        if path:
+            save_dolphintool_path(self.db, path)
+            self._refresh_capabilities_banner()
+
+    def _browse_disc_folder(self):
+        cur = self.disc_folder_combo.currentText().strip()
+        d = QFileDialog.getExistingDirectory(self, tr("toolkit_dlg.browse_disc_title", "Select Disc ROMs Folder"), cur)
+        if d:
+            self.disc_folder_combo.setEditText(d)
+
+    def _scan_disc_candidates(self):
+        folder = self.disc_folder_combo.currentText().strip()
+        if not folder or not Path(folder).is_dir():
+            QMessageBox.warning(
+                self,
+                tr("toolkit_dlg.invalid_folder_title", "Invalid Folder"),
+                tr("toolkit_dlg.disc_invalid_folder_msg", "Select an existing ROMs / Discs folder to scan."),
+            )
+            return
+
+        prof = str(self.disc_profile_combo.currentData() or "chd_auto")
+        self._disc_candidates = scan_disc_compression_candidates(
+            folder,
+            profile=prof,
+            recursive=self.disc_recursive_cb.isChecked(),
+            skip_existing_output=self.disc_skip_existing_cb.isChecked(),
+            db=self.db,
+        )
+
+        total_bytes = 0
+        linked_total = 0
+        with paused_table_sorting(self.disc_table, reenable=True):
+            self.disc_table.setRowCount(0)
+            for cand in self._disc_candidates:
+                r = self.disc_table.rowCount()
+                self.disc_table.insertRow(r)
+                total_bytes += cand.total_bytes
+                if cand.linked_game_ids:
+                    linked_total += 1
+
+                it_file = SortableTableWidgetItem(cand.filename)
+                it_file.setData(Qt.UserRole, cand.source_path)
+                it_file.setToolTip(cand.source_path)
+                self.disc_table.setItem(r, 0, it_file)
+
+                n_comp = len(cand.companion_files)
+                t_desc = f"{cand.ext.upper()} + {n_comp} tracks" if n_comp else cand.ext.upper()
+                self.disc_table.setItem(r, 1, SortableTableWidgetItem(t_desc))
+
+                mb = cand.total_bytes / (1024.0 * 1024.0)
+                self.disc_table.setItem(r, 2, SortableTableWidgetItem(f"{mb:.1f} MB", sort_key=cand.total_bytes))
+
+                link_lbl = (
+                    tr("toolkit_dlg.disc_linked_yes", "🔗 Linked ({n})", n=len(cand.linked_game_ids))
+                    if cand.linked_game_ids
+                    else tr("toolkit_dlg.disc_linked_no", "— Unregistered")
+                )
+                self.disc_table.setItem(r, 3, SortableTableWidgetItem(link_lbl))
+                self.disc_table.setItem(r, 4, SortableTableWidgetItem(tr("toolkit_dlg.disc_status_ready", "Ready")))
+
+        gb = total_bytes / (1024.0 * 1024.0 * 1024.0)
+        self.disc_summary_lbl.setText(
+            tr(
+                "toolkit_dlg.disc_scan_summary",
+                "Found {count} disc image(s) ({gb:.2f} GB total) · {linked} linked in PlayNexus lists.",
+                count=len(self._disc_candidates),
+                gb=gb,
+                linked=linked_total,
+            )
+        )
+        self._sync_disc_tool_controls()
+
+    def _start_disc_compression(self):
+        if not self._disc_candidates or (self._disc_worker and self._disc_worker.isRunning()):
+            return
+        caps = detect_toolkit_capabilities(self.db)
+        prof = str(self.disc_profile_combo.currentData() or "chd_auto")
+        if prof == "rvz" and not caps.get("dolphintool_available"):
+            QMessageBox.warning(
+                self,
+                "DolphinTool",
+                tr("toolkit_dlg.err_need_dolphintool", "Locate DolphinTool.exe first to compress GameCube/Wii images to .rvz."),
+            )
+            return
+        if prof != "rvz" and not caps.get("chdman_available"):
+            QMessageBox.warning(
+                self,
+                "chdman",
+                tr("toolkit_dlg.err_need_chdman", "Locate chdman.exe first to compress CD/DVD/GD images to .chd."),
+            )
+            return
+
+        after_act = str(self.disc_after_combo.currentData() or "move_backup")
+        if after_act == "delete":
+            ans = QMessageBox.question(
+                self,
+                tr("toolkit_dlg.disc_confirm_del_title", "Confirm Original Deletion"),
+                tr(
+                    "toolkit_dlg.disc_confirm_del_msg",
+                    "Original disc files (.cue/.bin/.iso) will be permanently deleted after each .chd/.rvz is verified.\n\nContinue?",
+                ),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                return
+
+        self.disc_progress.setMaximum(max(1, len(self._disc_candidates)))
+        self.disc_progress.setValue(0)
+        self.disc_progress.setVisible(True)
+        self.btn_disc_scan.setEnabled(False)
+        self.btn_disc_run.setEnabled(False)
+        self.btn_disc_cancel.setEnabled(True)
+
+        self._disc_worker = _DiscCompressWorker(
+            candidates=self._disc_candidates,
+            profile=prof,
+            chdman_path=caps.get("chdman_path") or "",
+            dolphintool_path=caps.get("dolphintool_path") or "",
+            after_action=after_act,
+            update_db=self.disc_update_db_cb.isChecked(),
+            db=self.db,
+            parent=self,
+        )
+        self._disc_worker.item_started.connect(self._on_disc_item_started)
+        self._disc_worker.item_done.connect(self._on_disc_item_done)
+        self._disc_worker.finished_all.connect(self._on_disc_finished_all)
+        self._disc_worker.start()
+
+    def _cancel_disc_compression(self):
+        if self._disc_worker and self._disc_worker.isRunning():
+            self._disc_worker.request_cancel()
+
+    def _on_disc_item_started(self, idx: int, total: int, fname: str):
+        self.disc_summary_lbl.setText(
+            tr("toolkit_dlg.disc_progress_item", "⏳ Compressing ({idx}/{total}): {name}…", idx=idx, total=total, name=fname)
+        )
+
+    def _on_disc_item_done(self, idx: int, total: int, res: dict):
+        self.disc_progress.setValue(idx)
+        src = str(res.get("source_path") or "")
+        row = find_table_row_by_user_data(self.disc_table, 0, src)
+        if row < 0:
+            return
+        st = res.get("status")
+        with paused_table_sorting(self.disc_table, disable_updates=False):
+            if st == "compressed":
+                b0 = int(res.get("bytes_before", 0))
+                b1 = int(res.get("bytes_after", 0))
+                saved_mb = (b0 - b1) / (1024.0 * 1024.0)
+                pct = ((b0 - b1) * 100.0 / b0) if b0 > 0 else 0.0
+                lbl = f"✅ {Path(str(res.get('output_path') or '')).suffix.upper()} (-{saved_mb:.1f} MB / -{pct:.0f}%)"
+            elif st == "cancelled":
+                lbl = tr("toolkit_dlg.disc_status_cancelled", "⏹ Cancelled")
+            else:
+                lbl = f"❌ {res.get('message', 'Error')}"
+            self.disc_table.setItem(row, 4, SortableTableWidgetItem(lbl))
+
+    def _on_disc_finished_all(self, summary: dict):
+        self.btn_disc_scan.setEnabled(True)
+        self.btn_disc_cancel.setEnabled(False)
+        saved_mb = int(summary.get("bytes_saved", 0)) / (1024.0 * 1024.0)
+        extra = tr("toolkit_dlg.cancelled_suffix", " (cancelled)") if summary.get("cancelled") else ""
+        self.disc_summary_lbl.setText(
+            tr(
+                "toolkit_dlg.disc_finished_summary",
+                "Compression finished{extra}: {ok}/{total} compressed · {saved:.1f} MB saved · "
+                "{db_upd} PlayNexus game entry/entries updated · {err} error(s).",
+                extra=extra,
+                ok=summary.get("compressed", 0),
+                total=summary.get("total", 0),
+                saved=saved_mb,
+                db_upd=summary.get("db_updated", 0),
+                err=summary.get("errors", 0),
+            )
+        )
+        self._sync_disc_tool_controls()
+        if summary.get("compressed", 0) > 0 or summary.get("db_updated", 0) > 0:
+            self.library_mutated.emit()

@@ -9,8 +9,10 @@ Permite configurar:
 from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QSize
 from PySide6.QtGui import QFont, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFormLayout,
     QLineEdit,
+    QSlider,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QGroupBox, QCheckBox, QComboBox,
     QSpinBox, QDialog, QMessageBox, QFrame, QScrollArea,
@@ -422,6 +424,10 @@ class SystemSettingsWidget(QWidget):
                 tr("settings.tab.video_tip", "Screen mode, resolution, monitor, and FPS overlay"),
             ),
             (
+                tr("settings.tab.audio", "🔊  Audio, BGM & Sound Packs"),
+                tr("settings.tab.audio_tip", "Background music, auto-ducking, and UI sound packs"),
+            ),
+            (
                 tr("settings.tab.templates", "🧩  Quick Emulator Templates"),
                 tr("settings.tab.templates_tip", "Manage quick emulator presets and templates"),
             ),
@@ -568,6 +574,57 @@ class SystemSettingsWidget(QWidget):
         v_emu.addWidget(lbl_bezel_hint)
 
         page_emu_layout.addWidget(grp_emu)
+
+        # Grupo adicional: Auto-Backup de Partidas Guardadas (Local / Nube)
+        grp_saves_bk = QGroupBox(tr("settings.saves.group", "💾 Save & Savestate Auto-Backup (Local / Cloud)"))
+        v_saves_bk = QVBoxLayout(grp_saves_bk)
+        v_saves_bk.setSpacing(10)
+
+        self.chk_save_autobackup = QCheckBox(
+            tr("settings.saves.autobackup", "Automatically back up modified saves & savestates when closing an emulator")
+        )
+        self.chk_save_autobackup.setStyleSheet("font-weight: 500; font-size: 10pt;")
+        v_saves_bk.addWidget(self.chk_save_autobackup)
+
+        lbl_sb_hint = QLabel(
+            tr(
+                "settings.saves.hint",
+                "Creates timestamped .zip snapshots whenever a save file or savestate changes during gameplay. "
+                "Point the backup folder to OneDrive, Google Drive, Dropbox, or a local folder for seamless cloud sync."
+            )
+        )
+        lbl_sb_hint.setStyleSheet("color: #718096; font-size: 9pt; margin-left: 24px;")
+        lbl_sb_hint.setWordWrap(True)
+        v_saves_bk.addWidget(lbl_sb_hint)
+
+        form_sb = QFormLayout()
+        self.ed_save_backup_dir = QLineEdit()
+        self.ed_save_backup_dir.setPlaceholderText(
+            tr("settings.saves.dir_placeholder", "Default: backups/saves (or choose your OneDrive / Google Drive / Dropbox folder)…")
+        )
+        btn_sb_browse = QPushButton(tr("dlg.btn.browse", "Browse…"))
+        btn_sb_browse.clicked.connect(self._pick_save_backup_dir)
+        btn_sb_clear = QPushButton("✕")
+        btn_sb_clear.setFixedWidth(28)
+        btn_sb_clear.clicked.connect(lambda: self.ed_save_backup_dir.clear())
+        row_sb_dir = QHBoxLayout()
+        row_sb_dir.setContentsMargins(0, 0, 0, 0)
+        row_sb_dir.addWidget(self.ed_save_backup_dir, 1)
+        row_sb_dir.addWidget(btn_sb_browse)
+        row_sb_dir.addWidget(btn_sb_clear)
+        w_sb_dir = QWidget()
+        w_sb_dir.setLayout(row_sb_dir)
+        form_sb.addRow(tr("settings.saves.dir_label", "Backup / Cloud Folder:"), w_sb_dir)
+
+        self.spin_save_max_keep = QSpinBox()
+        self.spin_save_max_keep.setRange(1, 100)
+        self.spin_save_max_keep.setValue(10)
+        self.spin_save_max_keep.setSuffix(tr("settings.saves.snapshots_suffix", " snapshots per game"))
+        form_sb.addRow(tr("settings.saves.max_keep", "History retention:"), self.spin_save_max_keep)
+
+        v_saves_bk.addLayout(form_sb)
+        page_emu_layout.addWidget(grp_saves_bk)
+
         page_emu_layout.addStretch(1)
         self.stacked_widget.addWidget(_make_tab_scroll(page_emu_container))
 
@@ -696,6 +753,135 @@ class SystemSettingsWidget(QWidget):
         page_video_layout.addWidget(grp_video)
         page_video_layout.addStretch(1)
         self.stacked_widget.addWidget(_make_tab_scroll(page_video_container))
+
+        # -------------------------------------------------------------
+        # Pestaña 4: Audio, Música de Fondo (BGM) y Sound Packs
+        # -------------------------------------------------------------
+        page_audio_container = QWidget()
+        page_audio_layout = QVBoxLayout(page_audio_container)
+        page_audio_layout.setContentsMargins(20, 18, 20, 18)
+        page_audio_layout.setSpacing(14)
+
+        grp_bgm = QGroupBox(tr("settings.audio.bgm_group", "🎵 Background Music (BGM) & Auto-Ducking"))
+        v_bgm = QVBoxLayout(grp_bgm)
+        v_bgm.setSpacing(12)
+
+        self.chk_bgm_enabled = QCheckBox(
+            tr("settings.audio.bgm_enabled", "Enable Background Music (BGM) in Frontend and Layout Previews")
+        )
+        self.chk_bgm_enabled.setStyleSheet("font-weight: 500; font-size: 10pt;")
+        v_bgm.addWidget(self.chk_bgm_enabled)
+
+        form_bgm = QFormLayout()
+        form_bgm.setSpacing(10)
+
+        row_bgm_vol = QHBoxLayout()
+        self.slider_bgm_vol = QSlider(Qt.Horizontal)
+        self.slider_bgm_vol.setRange(0, 100)
+        self.slider_bgm_vol.setValue(45)
+        self.lbl_bgm_vol_val = QLabel("45%")
+        self.lbl_bgm_vol_val.setFixedWidth(44)
+        self.slider_bgm_vol.valueChanged.connect(lambda v: self.lbl_bgm_vol_val.setText(f"{v}%"))
+        row_bgm_vol.addWidget(self.slider_bgm_vol, 1)
+        row_bgm_vol.addWidget(self.lbl_bgm_vol_val)
+        w_bgm_vol = QWidget()
+        w_bgm_vol.setLayout(row_bgm_vol)
+        form_bgm.addRow(tr("settings.audio.bgm_vol", "BGM Volume:"), w_bgm_vol)
+
+        self.ed_bgm_global_path = QLineEdit()
+        self.ed_bgm_global_path.setPlaceholderText(
+            tr("settings.audio.bgm_global_ph", "Optional global BGM folder or audio file (fallback: sounds/bgm/)…")
+        )
+        btn_bgm_dir = QPushButton(tr("dlg.list.pick_folder_short", "📁 Folder…"))
+        btn_bgm_dir.clicked.connect(self._pick_global_bgm_folder)
+        btn_bgm_file = QPushButton(tr("dlg.list.pick_file_short", "🎵 File…"))
+        btn_bgm_file.clicked.connect(self._pick_global_bgm_file)
+        btn_bgm_clr = QPushButton("✕")
+        btn_bgm_clr.setFixedWidth(28)
+        btn_bgm_clr.clicked.connect(lambda: self.ed_bgm_global_path.clear())
+        row_bgm_p = QHBoxLayout()
+        row_bgm_p.setContentsMargins(0, 0, 0, 0)
+        row_bgm_p.addWidget(self.ed_bgm_global_path, 1)
+        row_bgm_p.addWidget(btn_bgm_dir)
+        row_bgm_p.addWidget(btn_bgm_file)
+        row_bgm_p.addWidget(btn_bgm_clr)
+        w_bgm_p = QWidget()
+        w_bgm_p.setLayout(row_bgm_p)
+        form_bgm.addRow(tr("settings.audio.bgm_global_lbl", "Global Ambient BGM:"), w_bgm_p)
+
+        self.chk_bgm_ducking = QCheckBox(
+            tr("settings.audio.bgm_ducking", "Auto-Ducking: Smoothly lower BGM volume while a Video Snap with audio is playing")
+        )
+        form_bgm.addRow("", self.chk_bgm_ducking)
+
+        self.spin_bgm_duck_pct = QSpinBox()
+        self.spin_bgm_duck_pct.setRange(0, 100)
+        self.spin_bgm_duck_pct.setValue(22)
+        self.spin_bgm_duck_pct.setSuffix("%")
+        form_bgm.addRow(tr("settings.audio.bgm_duck_pct", "Ducked BGM level:"), self.spin_bgm_duck_pct)
+
+        v_bgm.addLayout(form_bgm)
+        page_audio_layout.addWidget(grp_bgm)
+
+        grp_sfx = QGroupBox(tr("settings.audio.sfx_group", "🔊 Interface Sound Packs (SFX)"))
+        v_sfx = QVBoxLayout(grp_sfx)
+        v_sfx.setSpacing(12)
+
+        form_sfx = QFormLayout()
+        form_sfx.setSpacing(10)
+
+        self.combo_sound_pack = QComboBox()
+        self._refresh_sound_packs_combo()
+        btn_sfx_test_nav = QPushButton(tr("settings.audio.test_nav", "▶ Nav"))
+        btn_sfx_test_nav.clicked.connect(lambda: self._test_global_sound_pack("nav"))
+        btn_sfx_test_sel = QPushButton(tr("settings.audio.test_select", "▶ Select"))
+        btn_sfx_test_sel.clicked.connect(lambda: self._test_global_sound_pack("select"))
+        btn_sfx_reload = QPushButton("🔄")
+        btn_sfx_reload.setFixedWidth(34)
+        btn_sfx_reload.setToolTip(tr("settings.audio.reload_packs", "Reload sound packs from sounds/packs/"))
+        btn_sfx_reload.clicked.connect(self._refresh_sound_packs_combo)
+        row_sp = QHBoxLayout()
+        row_sp.setContentsMargins(0, 0, 0, 0)
+        row_sp.addWidget(self.combo_sound_pack, 1)
+        row_sp.addWidget(btn_sfx_test_nav)
+        row_sp.addWidget(btn_sfx_test_sel)
+        row_sp.addWidget(btn_sfx_reload)
+        w_sp = QWidget()
+        w_sp.setLayout(row_sp)
+        form_sfx.addRow(tr("settings.audio.global_pack", "Global Sound Pack:"), w_sp)
+
+        row_sfx_vol = QHBoxLayout()
+        self.slider_sfx_vol = QSlider(Qt.Horizontal)
+        self.slider_sfx_vol.setRange(0, 100)
+        self.slider_sfx_vol.setValue(70)
+        self.lbl_sfx_vol_val = QLabel("70%")
+        self.lbl_sfx_vol_val.setFixedWidth(44)
+        self.slider_sfx_vol.valueChanged.connect(lambda v: self.lbl_sfx_vol_val.setText(f"{v}%"))
+        row_sfx_vol.addWidget(self.slider_sfx_vol, 1)
+        row_sfx_vol.addWidget(self.lbl_sfx_vol_val)
+        w_sfx_vol = QWidget()
+        w_sfx_vol.setLayout(row_sfx_vol)
+        form_sfx.addRow(tr("settings.audio.sfx_vol", "SFX Volume:"), w_sfx_vol)
+
+        from playnexus.services.sound_packs import get_sound_packs_dir
+        lbl_sp_hint = QLabel(
+            tr(
+                "settings.audio.packs_hint",
+                "💡 You can override the Sound Pack per system/list in Edit List, or drop custom folders with "
+                "<code>nav.wav</code>, <code>select.wav</code>, <code>back.wav</code>, <code>letter.wav</code>, "
+                "<code>favorite.wav</code>, <code>menu.wav</code> inside: <code>{folder}</code>",
+                folder=str(get_sound_packs_dir()),
+            )
+        )
+        lbl_sp_hint.setStyleSheet("color: #9aa5b8; font-size: 8.5pt;")
+        lbl_sp_hint.setWordWrap(True)
+        lbl_sp_hint.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        v_sfx.addLayout(form_sfx)
+        v_sfx.addWidget(lbl_sp_hint)
+        page_audio_layout.addWidget(grp_sfx)
+        page_audio_layout.addStretch(1)
+        self.stacked_widget.addWidget(_make_tab_scroll(page_audio_container))
 
         # -------------------------------------------------------------
         # Pestaña 4: Plantilla rápida para emuladores
@@ -1169,6 +1355,63 @@ class SystemSettingsWidget(QWidget):
         is_custom = (self.res_combo.currentData() == "custom")
         self.custom_res_container.setVisible(is_custom)
 
+    def _pick_save_backup_dir(self):
+        cur = self.ed_save_backup_dir.text().strip()
+        d = QFileDialog.getExistingDirectory(
+            self,
+            tr("settings.saves.pick_dir_title", "Select Save Backup / Cloud Sync Folder"),
+            cur or "",
+        )
+        if d:
+            self.ed_save_backup_dir.setText(d.replace("\\", "/"))
+
+    def _pick_global_bgm_folder(self):
+        cur = self.ed_bgm_global_path.text().strip()
+        d = QFileDialog.getExistingDirectory(
+            self,
+            tr("settings.audio.pick_bgm_dir", "Select Global Ambient BGM Folder"),
+            cur or "",
+        )
+        if d:
+            self.ed_bgm_global_path.setText(d.replace("\\", "/"))
+
+    def _pick_global_bgm_file(self):
+        cur = self.ed_bgm_global_path.text().strip()
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("settings.audio.pick_bgm_file", "Select Global BGM Audio File"),
+            cur or "",
+            tr("dlg.list.pick_music_file_filter", "Audio (*.mp3 *.ogg *.flac *.wav *.m4a *.aac *.opus);;All files (*.*)"),
+        )
+        if path:
+            self.ed_bgm_global_path.setText(path.replace("\\", "/"))
+
+    def _refresh_sound_packs_combo(self):
+        if not hasattr(self, "combo_sound_pack"):
+            return
+        from playnexus.services.sound_packs import discover_sound_packs
+        prev = str(self.combo_sound_pack.currentData() or "layout")
+        self.combo_sound_pack.blockSignals(True)
+        self.combo_sound_pack.clear()
+        self.combo_sound_pack.addItem(tr("settings.audio.pack_layout", "🎨 Layout Native Sounds (Default)"), "layout")
+        for pk in discover_sound_packs():
+            self.combo_sound_pack.addItem(pk["name"], pk["id"])
+        self.combo_sound_pack.addItem(tr("settings.audio.pack_none", "🔇 Mute All UI Sound Effects"), "none")
+        idx = self.combo_sound_pack.findData(prev)
+        self.combo_sound_pack.setCurrentIndex(idx if idx >= 0 else 0)
+        self.combo_sound_pack.blockSignals(False)
+
+    def _test_global_sound_pack(self, event_name: str = "select"):
+        from playnexus.services.sound_packs import get_sound_pack_manager, resolve_pack_event_file
+        pid = str(self.combo_sound_pack.currentData() or "layout")
+        if pid == "none":
+            return
+        eff = "modern_console" if pid == "layout" else pid
+        fp = resolve_pack_event_file(eff, event_name)
+        if fp:
+            vol = max(0.05, self.slider_sfx_vol.value() / 100.0)
+            get_sound_pack_manager().play_file(fp, volume=vol)
+
     def _on_screen_changed(self):
         self._update_system_res_label()
 
@@ -1349,6 +1592,34 @@ class SystemSettingsWidget(QWidget):
         self.chk_global_exit.setChecked(self.db.get_setting("emulator_global_exit", "true").lower() == "true")
         self.chk_gamepad_exit.setChecked(self.db.get_setting("emulator_gamepad_exit", "true").lower() == "true")
         self.chk_bezel_overlay.setChecked(self.db.get_setting("emulator_bezel_overlay", "true").lower() == "true")
+        self.chk_save_autobackup.setChecked(self.db.get_setting("save_autobackup_enabled", "true").lower() == "true")
+        self.ed_save_backup_dir.setText(self.db.get_setting("save_backup_dir", "") or "")
+        try:
+            self.spin_save_max_keep.setValue(max(1, int(self.db.get_setting("save_backup_max_keep", "10") or 10)))
+        except Exception:
+            self.spin_save_max_keep.setValue(10)
+
+        # Audio, BGM y Sound Packs
+        self.chk_bgm_enabled.setChecked(self.db.get_setting("audio_bgm_enabled", "true").lower() == "true")
+        try:
+            self.slider_bgm_vol.setValue(max(0, min(100, int(float(self.db.get_setting("audio_bgm_volume", "45") or 45)))))
+        except Exception:
+            self.slider_bgm_vol.setValue(45)
+        self.ed_bgm_global_path.setText(self.db.get_setting("audio_bgm_global_path", "") or "")
+        self.chk_bgm_ducking.setChecked(self.db.get_setting("audio_bgm_ducking", "true").lower() == "true")
+        try:
+            self.spin_bgm_duck_pct.setValue(max(0, min(100, int(float(self.db.get_setting("audio_bgm_duck_percent", "22") or 22)))))
+        except Exception:
+            self.spin_bgm_duck_pct.setValue(22)
+        self._refresh_sound_packs_combo()
+        sp_id = self.db.get_setting("audio_sound_pack", "layout") or "layout"
+        idx_sp = self.combo_sound_pack.findData(sp_id)
+        if idx_sp >= 0:
+            self.combo_sound_pack.setCurrentIndex(idx_sp)
+        try:
+            self.slider_sfx_vol.setValue(max(0, min(100, int(float(self.db.get_setting("audio_sfx_volume", "70") or 70)))))
+        except Exception:
+            self.slider_sfx_vol.setValue(70)
 
         # Video
         mode = self.db.get_setting("video_mode", "fullscreen")
@@ -1409,6 +1680,23 @@ class SystemSettingsWidget(QWidget):
         self.db.set_setting("emulator_global_exit", "true" if self.chk_global_exit.isChecked() else "false")
         self.db.set_setting("emulator_gamepad_exit", "true" if self.chk_gamepad_exit.isChecked() else "false")
         self.db.set_setting("emulator_bezel_overlay", "true" if self.chk_bezel_overlay.isChecked() else "false")
+        self.db.set_setting("save_autobackup_enabled", "true" if self.chk_save_autobackup.isChecked() else "false")
+        self.db.set_setting("save_backup_dir", self.ed_save_backup_dir.text().strip().replace("\\", "/"))
+        self.db.set_setting("save_backup_max_keep", str(self.spin_save_max_keep.value()))
+
+        # Audio, BGM y Sound Packs
+        self.db.set_setting("audio_bgm_enabled", "true" if self.chk_bgm_enabled.isChecked() else "false")
+        self.db.set_setting("audio_bgm_volume", str(self.slider_bgm_vol.value()))
+        self.db.set_setting("audio_bgm_global_path", self.ed_bgm_global_path.text().strip().replace("\\", "/"))
+        self.db.set_setting("audio_bgm_ducking", "true" if self.chk_bgm_ducking.isChecked() else "false")
+        self.db.set_setting("audio_bgm_duck_percent", str(self.spin_bgm_duck_pct.value()))
+        self.db.set_setting("audio_sound_pack", str(self.combo_sound_pack.currentData() or "layout"))
+        self.db.set_setting("audio_sfx_volume", str(self.slider_sfx_vol.value()))
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().reload_settings(self.db)
+        except Exception:
+            pass
 
         # Video
         mode = self.mode_combo.currentData()

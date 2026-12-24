@@ -489,6 +489,22 @@ class MainWindow(QMainWindow):
         manual_row_lay.addWidget(self.manual_view_btn)
         _add_detail_field(tr("mw.details.manual_field", "PDF Manual"), manual_row_w)
 
+        saves_row_w = QWidget()
+        saves_row_lay = QHBoxLayout(saves_row_w)
+        saves_row_lay.setContentsMargins(0, 0, 0, 0)
+        saves_row_lay.setSpacing(6)
+        self.game_saves_label = _prep_detail_label(QLabel("—"))
+        self.game_saves_label.setStyleSheet("color: #6ee7b7; font-weight: 600;")
+        self.saves_manage_btn = QPushButton(tr("mw.details.saves_btn", "💾 Saves"))
+        self.saves_manage_btn.setMinimumHeight(30)
+        self.saves_manage_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.saves_manage_btn.setEnabled(False)
+        self.saves_manage_btn.setToolTip(tr("mw.details.saves_tip", "Manage save files, savestates, and local/cloud backups"))
+        self.saves_manage_btn.clicked.connect(self._open_selected_game_saves)
+        saves_row_lay.addWidget(self.game_saves_label, 1)
+        saves_row_lay.addWidget(self.saves_manage_btn)
+        _add_detail_field(tr("mw.details.saves_field", "Saves & Savestates"), saves_row_w)
+
         scroll_layout.addWidget(details_group)
         scroll_layout.addStretch()
 
@@ -906,6 +922,7 @@ class MainWindow(QMainWindow):
                     bezel_hud_enabled=str(bezel_hud_enabled).lower(),
                     bezel_hud_path=bezel_hud_path,
                     loading_path=loading_path,
+                    **dialog.audio_video_options(),
                 )
                 clear_media_cache()
                 if list_type == "menu":
@@ -1061,6 +1078,7 @@ class MainWindow(QMainWindow):
                     bezel_hud_enabled=str(bezel_hud_enabled).lower(),
                     bezel_hud_path=bezel_hud_path,
                     loading_path=loading_path,
+                    **dialog.audio_video_options(),
                 )
                 clear_media_cache()
                 if list_type == "menu":
@@ -1299,6 +1317,11 @@ class MainWindow(QMainWindow):
         self.sound_checkbox.setText(tr("mw.center.sound_on", "🔊 Sound") if checked else tr("mw.center.sound_off", "🔇 Sound"))
         self.db.set_setting("layout_preview_sound", "true" if checked else "false")
         muted = not checked
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().set_muted(muted)
+        except Exception:
+            pass
         for inst in list(getattr(self, "active_layouts", {}).values()):
             if hasattr(inst, "set_media_muted") and callable(inst.set_media_muted):
                 try:
@@ -1376,6 +1399,7 @@ class MainWindow(QMainWindow):
         if not render:
             inst.setFocus()
             return
+        row_list = self.db.get_list(self.current_list_id) if self.current_list_id else None
         inst.list_info = dict(row_list) if row_list else None
         inst.set_games(self.games_cache)
         matching_ids = {g["id"] for g in self.games_cache} if self.games_cache else set()
@@ -1584,6 +1608,7 @@ class MainWindow(QMainWindow):
         )
         edit_act = menu.addAction(tr("mw.game_ctx.edit_game", "✎ Edit game…"))
         ra_act = menu.addAction(tr("mw.game_ctx.ra", "🏆 RetroAchievements…"))
+        saves_act = menu.addAction(tr("mw.game_ctx.saves", "💾 Saves, Savestates & Backups…"))
         manual_act = menu.addAction(tr("mw.game_ctx.manual", "📖 View PDF Manual…")) if manual_ctx else None
         loc_act = menu.addAction(tr("mw.game_ctx.open_loc", "📂 Open file location"))
 
@@ -1610,6 +1635,8 @@ class MainWindow(QMainWindow):
             self.edit_selected_game()
         elif action == ra_act:
             self._open_selected_game_ra()
+        elif action == saves_act:
+            self._open_selected_game_saves()
         elif manual_act and action == manual_act:
             self._open_selected_game_manual()
         elif action == loc_act:
@@ -1811,6 +1838,8 @@ class MainWindow(QMainWindow):
             self.ra_detail_btn.setEnabled(False)
             self.game_manual_label.setText("—")
             self.manual_view_btn.setEnabled(False)
+            self.game_saves_label.setText("—")
+            self.saves_manage_btn.setEnabled(False)
             return
 
         game = self.db.get_game(game_id) or selected_item
@@ -1832,6 +1861,23 @@ class MainWindow(QMainWindow):
             self.game_manual_label.setText(tr("mw.details.no_manual", "No PDF manual"))
             self.game_manual_label.setToolTip("")
             self.manual_view_btn.setEnabled(False)
+
+        try:
+            from playnexus.services.save_manager import find_game_saves_and_states, list_save_backups
+            sv_info = find_game_saves_and_states(self.db, game) if game else {"saves": [], "states": []}
+            n_sv = len(sv_info.get("saves") or [])
+            n_st = len(sv_info.get("states") or [])
+            n_bk = len(list_save_backups(self.db, game)) if game else 0
+            if n_sv or n_st or n_bk:
+                self.game_saves_label.setText(
+                    tr("mw.details.saves_summary", "{sv} save(s) · {st} state(s) · {bk} backup(s)", sv=n_sv, st=n_st, bk=n_bk)
+                )
+            else:
+                self.game_saves_label.setText(tr("mw.details.no_saves", "0 detected"))
+            self.saves_manage_btn.setEnabled(bool(game))
+        except Exception:
+            self.game_saves_label.setText("—")
+            self.saves_manage_btn.setEnabled(bool(game))
 
     def _open_selected_game_ra(self):
         if not self.current_game_id:
@@ -1872,6 +1918,19 @@ class MainWindow(QMainWindow):
             )
             return
         ManualViewerDialog(pdf, game_title=game.get("title", ""), db=self.db, parent=self).exec()
+
+    def _open_selected_game_saves(self):
+        if not self.current_game_id:
+            return
+        selected_item = next((g for g in self.games_cache if g.get("id") == self.current_game_id), None)
+        if selected_item and selected_item.get("is_menu_target"):
+            return
+        game = self.db.get_game(self.current_game_id) or selected_item
+        if not game:
+            return
+        from playnexus.ui.save_dialogs import GameSavesDialog
+        GameSavesDialog(self.db, enrich_game_dict(game), parent=self).exec()
+        self._refresh_selected_game_extras(self.current_game_id)
 
     def toggle_selected_favorite(self):
         if not self.current_game_id:
@@ -1926,6 +1985,8 @@ class MainWindow(QMainWindow):
         self.game_manual_label.setText("—")
         self.game_manual_label.setToolTip("")
         self.manual_view_btn.setEnabled(False)
+        self.game_saves_label.setText("—")
+        self.saves_manage_btn.setEnabled(False)
 
     def save_override(self, index):
         if not self.current_game_id:
@@ -2636,6 +2697,11 @@ class MainWindow(QMainWindow):
 
     def stop_all_active_media(self):
         """Detiene cualquier reproducción activa en los layouts y Rom Manager para evitar audio residual."""
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().stop()
+        except Exception:
+            pass
         self._stop_library_layouts_media()
         if getattr(self, "rom_manager_tab", None):
             try:
@@ -2676,6 +2742,11 @@ class MainWindow(QMainWindow):
         current_layout = self.layout_stack.currentWidget()
         if current_layout:
             current_layout.db = self.db
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().reload_settings(self.db)
+        except Exception:
+            pass
         self.statusBar().showMessage(tr("mw.settings.saved_status", "System settings updated successfully."), 3500)
 
     def keyPressEvent(self, event):

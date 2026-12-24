@@ -122,6 +122,13 @@ class EmulatorManager(QObject):
         self._current_emulator = emulator
         self._current_game = game
         self._session_start_mono = time.monotonic()
+        self._pre_launch_save_mtime_ns: int = 0
+        if db and game and not game.get("is_menu_target"):
+            try:
+                from playnexus.services.save_manager import get_latest_save_mtime_ns
+                self._pre_launch_save_mtime_ns = get_latest_save_mtime_ns(db, game, emulator=emulator)
+            except Exception:
+                self._pre_launch_save_mtime_ns = 0
         self._tick_counter = 0
         self._exit_locked = True
         self._target_emu_hwnd = None
@@ -277,7 +284,12 @@ class EmulatorManager(QObject):
             self._unlock_timer.timeout.connect(self._unlock_exit)
             self._unlock_timer.start(int(safety_time_sec * 1000))
 
-        # 1. Pausar video y silenciar audio del layout mientras el emulador se ejecuta
+        # 1. Pausar video, música BGM y silenciar audio del layout mientras el emulador se ejecuta
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().set_emulator_running(True)
+        except Exception:
+            pass
         if self.active_layout:
             try:
                 if hasattr(self.active_layout, "pause_media"):
@@ -714,6 +726,36 @@ class EmulatorManager(QObject):
             except Exception:
                 pass
 
+        # Auto-Backup silencioso de Saves / Savestates si fueron creados o modificados durante la sesión
+        if self.db and self._current_game and not self._current_game.get("is_menu_target"):
+            try:
+                ab_en = str(self.db.get_setting("save_autobackup_enabled", "true")).strip().lower() in ("true", "1", "yes")
+                if ab_en:
+                    cur_game_copy = dict(self._current_game)
+                    cur_emu_copy = dict(self._current_emulator) if self._current_emulator else None
+                    pre_ns = int(getattr(self, "_pre_launch_save_mtime_ns", 0) or 0)
+                    db_ref = self.db
+
+                    def _auto_backup_worker():
+                        try:
+                            from playnexus.services.save_manager import (
+                                create_save_backup_snapshot,
+                                get_latest_save_mtime_ns,
+                            )
+                            post_ns = get_latest_save_mtime_ns(db_ref, cur_game_copy, emulator=cur_emu_copy)
+                            if post_ns > 0 and post_ns > pre_ns:
+                                create_save_backup_snapshot(db_ref, cur_game_copy, emulator=cur_emu_copy, reason="auto")
+                                gid_b = cur_game_copy.get("id")
+                                if gid_b:
+                                    self.telemetry_updated.emit(int(gid_b))
+                        except Exception:
+                            pass
+
+                    import threading
+                    threading.Thread(target=_auto_backup_worker, daemon=True).start()
+            except Exception:
+                pass
+
         if self._bezel_delay_timer and self._bezel_delay_timer.isActive():
             self._bezel_delay_timer.stop()
         if self._unlock_timer and self._unlock_timer.isActive():
@@ -775,7 +817,12 @@ class EmulatorManager(QObject):
         except Exception:
             pass
 
-        # 1. Reanudar video y audio en el layout activo y liberar bloqueos de clic
+        # 1. Reanudar video, BGM y audio en el layout activo y liberar bloqueos de clic
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().set_emulator_running(False)
+        except Exception:
+            pass
         if self.active_layout:
             try:
                 if hasattr(self.active_layout, "_last_activate_time"):

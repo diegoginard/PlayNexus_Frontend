@@ -367,6 +367,7 @@ class FrontendQuickMenuOverlay(_BaseBackdropOverlay):
     random_game_requested = Signal()
     search_requested = Signal()
     open_manual_requested = Signal()
+    open_saves_requested = Signal()
     filter_sort_changed = Signal(str, str)
     layout_selected = Signal(str)
     shader_preset_changed = Signal(str)
@@ -554,6 +555,7 @@ class FrontendQuickMenuOverlay(_BaseBackdropOverlay):
                     else tr("qmenu.manual_unassigned", "📘  PDF Manual (Unassigned)")
                 )
                 self._add_action_item("view_manual", manual_txt)
+                self._add_action_item("open_saves", tr("qmenu.open_saves", "💾  Saves, Savestates & Cloud Backups"))
             self._add_action_item("info_controls", tr("qmenu.info_controls", "📖  Game Info & System Controls"))
             self._add_action_item("system_menu", tr("qmenu.system_menu", "⚙   System / Power Options"))
             self._add_action_item("close_menu", tr("qmenu.close_menu", "✕   Resume Frontend"))
@@ -850,6 +852,9 @@ class FrontendQuickMenuOverlay(_BaseBackdropOverlay):
         elif act == "view_manual":
             self.close_requested.emit()
             self.open_manual_requested.emit()
+        elif act == "open_saves":
+            self.close_requested.emit()
+            self.open_saves_requested.emit()
         elif act == "system_menu":
             self._show_page("system")
         elif act == "back_facets":

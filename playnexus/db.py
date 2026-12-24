@@ -183,6 +183,9 @@ LIST_DEFAULTS = {
     "loading_path": "",
     "loading_in_path": "",
     "loading_out_path": "",
+    "music_path": "",
+    "bg_video_path": "",
+    "sound_pack": "",
     "xml_path": "",
     "created_at": "",
     "source_list_id": None,
@@ -200,6 +203,8 @@ EMULATOR_DEFAULTS = {
     "bezel_fade": "0.3",
     "loading_time": "1.5",
     "exit_loading_time": "1.0",
+    "saves_path": "",
+    "states_path": "",
     "created_at": "",
 }
 
@@ -319,6 +324,9 @@ class _PlainTextStore:
                 emu = {"id": eid}
                 for k, def_v in EMULATOR_DEFAULTS.items():
                     emu[k] = data.get(k, def_v)
+                for pk in ("saves_path", "states_path"):
+                    if emu.get(pk):
+                        emu[pk] = str(emu[pk]).strip().replace("\\", "/")
                 if not emu["name"]:
                     emu["name"] = f_path.stem
 
@@ -369,7 +377,7 @@ class _PlainTextStore:
                     lst[k] = data.get(k, def_v)
                 for pk in ("media_path", "boxart_path", "flyer_path", "wheel_path", "video_path",
                            "cartart_path", "cabinet_path", "marquee_path", "bezel_path", "manual_path", "xml_path", "icon_path", "bezel_hud_path",
-                           "loading_path", "loading_in_path", "loading_out_path"):
+                           "loading_path", "loading_in_path", "loading_out_path", "music_path", "bg_video_path"):
                     if lst.get(pk):
                         lst[pk] = str(lst[pk]).strip().replace("\\", "/")
                 if not lst.get("loading_path") and lst.get("loading_in_path"):
@@ -573,7 +581,7 @@ class _PlainTextStore:
             f"# Configuración de Emulador: {emu.get('name', '')}",
             f"id = {eid}",
         ]
-        for k in ("name", "executable", "arguments", "platform", "bezel_delay", "bezel_fade", "loading_time", "exit_loading_time", "created_at"):
+        for k in EMULATOR_DEFAULTS.keys():
             val = str(emu.get(k) or "").replace("\r", "").replace("\n", "\\n")
             lines.append(f"{k} = {val}")
 
@@ -772,6 +780,8 @@ class Database:
         bezel_fade: float | str = 0.3,
         loading_time: float | str = 1.5,
         exit_loading_time: float | str = 1.0,
+        saves_path: str = "",
+        states_path: str = "",
     ) -> int:
         """Registra un nuevo emulador y crea su archivo .txt en emulators/."""
         clean_name = str(name or "").strip()
@@ -791,6 +801,8 @@ class Database:
             "bezel_fade": str(bezel_fade if bezel_fade is not None else "0.3"),
             "loading_time": str(loading_time if loading_time is not None else "1.5"),
             "exit_loading_time": str(exit_loading_time if exit_loading_time is not None else "1.0"),
+            "saves_path": str(saves_path or "").strip().replace("\\", "/"),
+            "states_path": str(states_path or "").strip().replace("\\", "/"),
             "created_at": now_str,
         }
         self._store._dirty_emulators.add(eid)
@@ -816,6 +828,9 @@ class Database:
             updates["loading_time"] = str(updates["loading_time"])
         if "exit_loading_time" in updates and updates["exit_loading_time"] is not None:
             updates["exit_loading_time"] = str(updates["exit_loading_time"])
+        for pk in ("saves_path", "states_path"):
+            if pk in updates and updates[pk] is not None:
+                updates[pk] = str(updates[pk]).strip().replace("\\", "/")
         self._store.emulators[eid].update(updates)
         self._store._dirty_emulators.add(eid)
         self._store.flush()
@@ -883,7 +898,7 @@ class Database:
                 lst[k] = def_v
         for pk in ("media_path", "boxart_path", "flyer_path", "wheel_path", "video_path",
                    "cartart_path", "cabinet_path", "marquee_path", "bezel_path", "manual_path", "xml_path", "icon_path", "bezel_hud_path",
-                   "loading_path", "loading_in_path", "loading_out_path"):
+                   "loading_path", "loading_in_path", "loading_out_path", "music_path", "bg_video_path"):
             if lst.get(pk):
                 lst[pk] = str(lst[pk]).strip().replace("\\", "/")
         if not lst.get("loading_path") and lst.get("loading_in_path"):
@@ -926,7 +941,7 @@ class Database:
             updates["name"] = new_name
         for pk in ("media_path", "boxart_path", "flyer_path", "wheel_path", "video_path",
                    "cartart_path", "cabinet_path", "marquee_path", "bezel_path", "manual_path", "xml_path", "icon_path", "bezel_hud_path",
-                   "loading_path", "loading_in_path", "loading_out_path"):
+                   "loading_path", "loading_in_path", "loading_out_path", "music_path", "bg_video_path"):
             if pk in updates and updates[pk] is not None:
                 updates[pk] = str(updates[pk]).strip().replace("\\", "/")
         if "roms_path" in updates and updates["roms_path"] is not None:

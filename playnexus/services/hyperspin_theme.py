@@ -96,11 +96,31 @@ class HyperSpinThemeSpec:
     size_scale: float = SCALE_Y
     background_path: str = ""
     background_bytes: bytes | None = None
+    extra_background_paths: list[str] = field(default_factory=list)
+    extra_background_bytes: list[bytes] = field(default_factory=list)
+    reload_backgrounds_sec: float = 0.0
+    background_video_path: str = ""
+    particle_preset: str = "none"
     video_overlay_path: str = ""
     video_overlay_bytes: bytes | None = None
     theme_video_path: str = ""
     video: HyperSpinLayerSpec | None = None
     artworks: dict[str, HyperSpinLayerSpec] = field(default_factory=dict)
+
+
+def _normalize_hs_particle_preset(raw: str | None) -> str:
+    val = str(raw or "").strip().lower()
+    if not val or val in ("none", "false", "0", "off"):
+        return "none"
+    if val in ("arcade_sparks", "neon_dust", "snow_drift", "starfield_parallax"):
+        return val
+    if any(k in val for k in ("spark", "fire", "ember", "flame")):
+        return "arcade_sparks"
+    if any(k in val for k in ("snow", "ice", "rain", "flake")):
+        return "snow_drift"
+    if any(k in val for k in ("star", "space", "warp", "galaxy")):
+        return "starfield_parallax"
+    return "neon_dust"
 
 
 def _parse_layer(elem: ET.Element, tag: str, base_w: float, base_h: float, sx: float, sy: float) -> HyperSpinLayerSpec:
@@ -139,7 +159,13 @@ def parse_hyperspin_xml(xml_data: bytes | str, source_path: str = "") -> HyperSp
     bh = max(1.0, _f(root.attrib.get("base_h"), HS_BASE_H))
     sx = PN_BASE_W / bw
     sy = PN_BASE_H / bh
-    spec = HyperSpinThemeSpec(source_path=source_path, base_w=bw, base_h=bh, size_scale=sy)
+    spec = HyperSpinThemeSpec(
+        source_path=source_path,
+        base_w=bw,
+        base_h=bh,
+        size_scale=sy,
+        particle_preset=_normalize_hs_particle_preset(root.attrib.get("particles")),
+    )
 
     for child in root:
         t = child.tag.strip().lower()
@@ -147,6 +173,14 @@ def parse_hyperspin_xml(xml_data: bytes | str, source_path: str = "") -> HyperSp
             spec.video = _parse_layer(child, "video", bw, bh, sx, sy)
         elif t.startswith("artwork") and t[7:].isdigit():
             spec.artworks[t] = _parse_layer(child, t, bw, bh, sx, sy)
+        elif t == "reloadbackgrounds":
+            if _b(child.attrib.get("enabled", "true"), True) or child.text:
+                sec = _f(child.attrib.get("time") or child.attrib.get("speed") or child.text, 3.5)
+                spec.reload_backgrounds_sec = max(0.25, sec)
+        elif t in ("particles", "particle"):
+            if _b(child.attrib.get("enabled", "true"), True):
+                ptype = child.attrib.get("type") or child.attrib.get("preset") or child.text or "arcade_sparks"
+                spec.particle_preset = _normalize_hs_particle_preset(ptype)
     return spec
 
 
@@ -324,7 +358,10 @@ def _fmt_xml_num(val: float | None, default: float = 0.0) -> str:
 
 def serialize_hyperspin_xml(spec: HyperSpinThemeSpec) -> str:
     """Serializa un HyperSpinThemeSpec a XML limpio en formato canónico 1920x1080."""
-    lines: list[str] = ['<?xml version="1.0" encoding="UTF-8"?>', '<Theme base_w="1920" base_h="1080">']
+    root_extra = f' particles="{spec.particle_preset}"' if (spec.particle_preset and spec.particle_preset != "none") else ""
+    lines: list[str] = ['<?xml version="1.0" encoding="UTF-8"?>', f'<Theme base_w="1920" base_h="1080"{root_extra}>']
+    if spec.reload_backgrounds_sec > 0.0:
+        lines.append(f'    <reloadbackgrounds time="{_fmt_xml_num(spec.reload_backgrounds_sec, 3.5)}"/>')
 
     if spec.video is not None:
         v = spec.video
@@ -407,12 +444,25 @@ def _load_theme_from_folder(folder: Path) -> HyperSpinThemeSpec | None:
 
     spec.is_zip = False
     spec.background_path = _find_file_ci(folder, ("Background",), (".png", ".jpg", ".jpeg", ".webp", ".swf"))
+    for idx_bg in range(2, 10):
+        extra_bg = _find_file_ci(folder, (f"Background{idx_bg}", f"background_{idx_bg}"), (".png", ".jpg", ".jpeg", ".webp", ".swf"))
+        if extra_bg:
+            spec.extra_background_paths.append(extra_bg)
+    if spec.extra_background_paths and spec.reload_backgrounds_sec <= 0.0:
+        spec.reload_backgrounds_sec = 3.5
+
+    spec.background_video_path = _find_file_ci(
+        folder, ("Background", "Bkg", "Bg_Video"), (".mp4", ".webm", ".mkv", ".avi", ".mov")
+    )
     spec.video_overlay_path = _find_file_ci(folder, ("Video",), (".png", ".jpg", ".jpeg", ".webp", ".swf"))
 
-    # Video propio del theme (cualquier .mp4/.flv/.mkv/.avi dentro de la carpeta)
+    # Video snap propio del theme (excluyendo Background.mp4 si existe)
+    bg_vid_norm = os.path.normcase(os.path.abspath(spec.background_video_path)) if spec.background_video_path else ""
     try:
         for e in folder.iterdir():
             if e.is_file() and e.suffix.lower() in (".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv"):
+                if bg_vid_norm and os.path.normcase(os.path.abspath(str(e))) == bg_vid_norm:
+                    continue
                 spec.theme_video_path = str(e)
                 break
     except OSError:
@@ -438,6 +488,14 @@ def _load_theme_from_zip(zip_path: Path) -> HyperSpinThemeSpec | None:
                 if f"background{ext}" in names:
                     spec.background_bytes = zf.read(names[f"background{ext}"])
                     break
+            for idx_bg in range(2, 10):
+                for ext in (".png", ".jpg", ".jpeg", ".webp", ".swf"):
+                    k_bg = f"background{idx_bg}{ext}"
+                    if k_bg in names:
+                        spec.extra_background_bytes.append(zf.read(names[k_bg]))
+                        break
+            if spec.extra_background_bytes and spec.reload_backgrounds_sec <= 0.0:
+                spec.reload_backgrounds_sec = 3.5
             for ext in (".png", ".jpg", ".jpeg", ".webp", ".swf"):
                 if f"video{ext}" in names:
                     spec.video_overlay_bytes = zf.read(names[f"video{ext}"])
@@ -452,64 +510,581 @@ def _load_theme_from_zip(zip_path: Path) -> HyperSpinThemeSpec | None:
         return None
 
 
-def decode_swf_image(raw: bytes):
+class _SwfBitReader:
+    """Lector de bits para cabeceras RECT, MATRIX y CXFORM de archivos SWF."""
+
+    __slots__ = ("data", "byte_pos", "bit_pos")
+
+    def __init__(self, data: bytes, offset: int = 0):
+        self.data = data
+        self.byte_pos = offset
+        self.bit_pos = 0
+
+    def align(self) -> None:
+        if self.bit_pos != 0:
+            self.bit_pos = 0
+            self.byte_pos += 1
+
+    def read_ub(self, n: int) -> int:
+        if n <= 0:
+            return 0
+        val = 0
+        d = self.data
+        ln = len(d)
+        for _ in range(n):
+            if self.byte_pos >= ln:
+                return val << 1
+            bit = (d[self.byte_pos] >> (7 - self.bit_pos)) & 1
+            val = (val << 1) | bit
+            self.bit_pos += 1
+            if self.bit_pos == 8:
+                self.bit_pos = 0
+                self.byte_pos += 1
+        return val
+
+    def read_sb(self, n: int) -> int:
+        if n <= 0:
+            return 0
+        v = self.read_ub(n)
+        if v & (1 << (n - 1)):
+            v -= 1 << n
+        return v
+
+    def read_fb(self, n: int) -> float:
+        return self.read_sb(n) / 65536.0
+
+    def read_u8(self) -> int:
+        self.align()
+        if self.byte_pos >= len(self.data):
+            return 0
+        v = self.data[self.byte_pos]
+        self.byte_pos += 1
+        return v
+
+    def read_u16(self) -> int:
+        self.align()
+        if self.byte_pos + 2 > len(self.data):
+            return 0
+        v = struct.unpack_from("<H", self.data, self.byte_pos)[0]
+        self.byte_pos += 2
+        return v
+
+    def read_rect_px(self) -> tuple[float, float, float, float]:
+        self.align()
+        nb = self.read_ub(5)
+        x0 = self.read_sb(nb) / 20.0
+        x1 = self.read_sb(nb) / 20.0
+        y0 = self.read_sb(nb) / 20.0
+        y1 = self.read_sb(nb) / 20.0
+        self.align()
+        return (x0, y0, max(1.0, x1 - x0), max(1.0, y1 - y0))
+
+    def read_matrix(self) -> tuple[float, float, float, float, float, float]:
+        self.align()
+        sx, sy = 1.0, 1.0
+        if self.read_ub(1):
+            nb = self.read_ub(5)
+            sx = self.read_fb(nb)
+            sy = self.read_fb(nb)
+        r0, r1 = 0.0, 0.0
+        if self.read_ub(1):
+            nb = self.read_ub(5)
+            r0 = self.read_fb(nb)
+            r1 = self.read_fb(nb)
+        nb_t = self.read_ub(5)
+        tx = self.read_sb(nb_t) / 20.0
+        ty = self.read_sb(nb_t) / 20.0
+        self.align()
+        return (sx, r0, r1, sy, tx, ty)
+
+    def read_cxform_alpha(self, with_alpha: bool) -> float:
+        self.align()
+        has_add = self.read_ub(1)
+        has_mult = self.read_ub(1)
+        nb = self.read_ub(4)
+        am = 256
+        aa = 0
+        if has_mult:
+            _rm = self.read_sb(nb)
+            _gm = self.read_sb(nb)
+            _bm = self.read_sb(nb)
+            if with_alpha:
+                am = self.read_sb(nb)
+        if has_add:
+            _ra = self.read_sb(nb)
+            _ga = self.read_sb(nb)
+            _ba = self.read_sb(nb)
+            if with_alpha:
+                aa = self.read_sb(nb)
+        self.align()
+        return max(0.0, min(1.0, (am / 256.0) + (aa / 255.0)))
+
+    def skip_c_string(self) -> None:
+        self.align()
+        while self.byte_pos < len(self.data):
+            b = self.data[self.byte_pos]
+            self.byte_pos += 1
+            if b == 0:
+                break
+
+
+@dataclass
+class _SwfShapeDef:
+    bounds_px: tuple[float, float, float, float]
+    bitmap_id: int = 0
+    bitmap_matrix: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    solid_rgba: tuple[int, int, int, int] | None = None
+
+
+@dataclass
+class _SwfPlacedEntry:
+    char_id: int = 0
+    matrix: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    alpha: float = 1.0
+
+
+def _decode_swf_lossless_tag(tag: int, payload: bytes):
+    from PySide6.QtGui import QImage
+
+    if len(payload) < 7:
+        return 0, None
+    cid, fmt, w, h = struct.unpack_from("<HBHH", payload, 0)
+    if w <= 0 or h <= 0:
+        return cid, None
+    if fmt == 5:
+        pixels = zlib.decompress(payload[7:])
+        expected = w * h * 4
+        if len(pixels) >= expected:
+            buf = bytearray(expected)
+            buf[0::4] = pixels[3:expected:4]  # B
+            buf[1::4] = pixels[2:expected:4]  # G
+            buf[2::4] = pixels[1:expected:4]  # R
+            buf[3::4] = pixels[0:expected:4] if tag == 36 else (b"\xff" * (w * h))
+            qfmt = QImage.Format.Format_ARGB32_Premultiplied if tag == 36 else QImage.Format.Format_ARGB32
+            return cid, QImage(bytes(buf), w, h, w * 4, qfmt).copy()
+    elif fmt == 3 and len(payload) >= 8:
+        color_table_size = payload[7] + 1
+        raw_decomp = zlib.decompress(payload[8:])
+        bpp_pal = 4 if tag == 36 else 3
+        pal_bytes = color_table_size * bpp_pal
+        row_stride = (w + 3) & ~3
+        if len(raw_decomp) >= pal_bytes + row_stride * h:
+            pal = raw_decomp[:pal_bytes]
+            idx_data = raw_decomp[pal_bytes:]
+            buf = bytearray(w * h * 4)
+            out_i = 0
+            for y in range(h):
+                row = idx_data[y * row_stride : y * row_stride + w]
+                for cidx in row:
+                    if cidx < color_table_size:
+                        po = cidx * bpp_pal
+                        r, g, b = pal[po], pal[po + 1], pal[po + 2]
+                        a = pal[po + 3] if tag == 36 else 255
+                    else:
+                        r, g, b, a = 0, 0, 0, 0
+                    buf[out_i] = b
+                    buf[out_i + 1] = g
+                    buf[out_i + 2] = r
+                    buf[out_i + 3] = a
+                    out_i += 4
+            qfmt = QImage.Format.Format_ARGB32_Premultiplied if tag == 36 else QImage.Format.Format_ARGB32
+            return cid, QImage(bytes(buf), w, h, w * 4, qfmt).copy()
+    return cid, None
+
+
+def _decode_swf_jpeg_tag(tag: int, payload: bytes, jpeg_tables: bytes):
+    from PySide6.QtGui import QImage
+
+    if len(payload) < 4:
+        return 0, None
+    cid = struct.unpack_from("<H", payload, 0)[0]
+    alpha_raw = b""
+    if tag in (35, 90) and len(payload) >= 6:
+        off_add = 8 if tag == 90 else 6
+        alpha_off = struct.unpack_from("<I", payload, 2)[0]
+        jpg_data = payload[off_add : off_add + alpha_off]
+        try:
+            alpha_raw = zlib.decompress(payload[off_add + alpha_off :])
+        except Exception:
+            alpha_raw = b""
+    else:
+        jpg_data = payload[2:]
+        if tag == 6 and jpeg_tables:
+            jt = jpeg_tables[:-2] if jpeg_tables.endswith(b"\xff\xd9") else jpeg_tables
+            jd = jpg_data[2:] if jpg_data.startswith(b"\xff\xd8") else jpg_data
+            jpg_data = jt + jd
+
+    if jpg_data.startswith(b"\xff\xd9\xff\xd8"):
+        jpg_data = jpg_data[2:]
+    img = QImage()
+    if not img.loadFromData(jpg_data) or img.isNull():
+        return cid, None
+    if alpha_raw:
+        rgba = img.convertToFormat(QImage.Format.Format_RGBA8888)
+        w, h = rgba.width(), rgba.height()
+        if len(alpha_raw) >= w * h:
+            bpl = rgba.bytesPerLine()
+            buf = bytearray(bytes(rgba.constBits())[: bpl * h])
+            for y in range(h):
+                ro = y * bpl
+                ao = y * w
+                buf[ro + 3 : ro + w * 4 : 4] = alpha_raw[ao : ao + w]
+            return cid, QImage(bytes(buf), w, h, bpl, QImage.Format.Format_RGBA8888).convertToFormat(
+                QImage.Format.Format_ARGB32_Premultiplied
+            )
+    return cid, img
+
+
+def _parse_swf_shape_tag(tag: int, payload: bytes) -> tuple[int, _SwfShapeDef | None]:
+    if len(payload) < 6:
+        return 0, None
+    try:
+        br = _SwfBitReader(payload, 0)
+        sid = br.read_u16()
+        bounds = br.read_rect_px()
+        if tag == 83:
+            _edge_bounds = br.read_rect_px()
+            _flags = br.read_u8()
+        fcount = br.read_u8()
+        if fcount == 0xFF and tag in (22, 32, 83):
+            fcount = br.read_u16()
+        best_bmp = 0
+        best_mat = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+        solid_col: tuple[int, int, int, int] | None = None
+        has_rgba = tag in (32, 83)
+        for _ in range(min(64, fcount)):
+            ftype = br.read_u8()
+            if ftype == 0x00:
+                r, g, b = br.read_u8(), br.read_u8(), br.read_u8()
+                a = br.read_u8() if has_rgba else 255
+                if solid_col is None and a > 0:
+                    solid_col = (r, g, b, a)
+            elif ftype in (0x10, 0x12, 0x13):
+                _gmat = br.read_matrix()
+                br.align()
+                _spread_interp = br.read_ub(4)
+                ngrads = br.read_ub(4)
+                br.align()
+                for _g in range(ngrads):
+                    _ratio = br.read_u8()
+                    r, g, b = br.read_u8(), br.read_u8(), br.read_u8()
+                    a = br.read_u8() if has_rgba else 255
+                    if solid_col is None and a > 0:
+                        solid_col = (r, g, b, a)
+                if ftype == 0x13:
+                    _focal = br.read_u16()
+            elif ftype in (0x40, 0x41, 0x42, 0x43):
+                bid = br.read_u16()
+                bmat = br.read_matrix()
+                if bid != 0xFFFF and best_bmp == 0:
+                    # SWF bitmap matrix maps bitmap pixels -> twips (x20), normalizar escala a píxeles
+                    best_bmp = bid
+                    best_mat = (bmat[0] / 20.0, bmat[1] / 20.0, bmat[2] / 20.0, bmat[3] / 20.0, bmat[4], bmat[5])
+        return sid, _SwfShapeDef(bounds_px=bounds, bitmap_id=best_bmp, bitmap_matrix=best_mat, solid_rgba=solid_col)
+    except Exception:
+        return 0, None
+
+
+def _parse_swf_timeline_tags(raw_tags: bytes) -> tuple[list[dict[int, _SwfPlacedEntry]], dict[int, list[dict[int, _SwfPlacedEntry]]]]:
+    """Extrae la lista de frames (DisplayList por ShowFrame) y sprites anidados (DefineSprite)."""
+    dlist: dict[int, _SwfPlacedEntry] = {}
+    frames: list[dict[int, _SwfPlacedEntry]] = []
+    sprites: dict[int, list[dict[int, _SwfPlacedEntry]]] = {}
+
+    idx = 0
+    ln_total = len(raw_tags)
+    while idx + 2 <= ln_total:
+        tc = struct.unpack_from("<H", raw_tags, idx)[0]
+        idx += 2
+        tag = tc >> 6
+        ln = tc & 0x3F
+        if ln == 0x3F:
+            if idx + 4 > ln_total:
+                break
+            ln = struct.unpack_from("<I", raw_tags, idx)[0]
+            idx += 4
+        payload = raw_tags[idx : idx + ln]
+        idx += ln
+
+        if tag == 0:
+            break
+        elif tag == 1:  # ShowFrame
+            frames.append({d: _SwfPlacedEntry(e.char_id, e.matrix, e.alpha) for d, e in dlist.items()})
+        elif tag == 39 and len(payload) >= 4:  # DefineSprite
+            sp_id, _sp_fcnt = struct.unpack_from("<HH", payload, 0)
+            sp_frames, _ = _parse_swf_timeline_tags(payload[4:])
+            if sp_frames:
+                sprites[sp_id] = sp_frames
+        elif tag == 4 and len(payload) >= 5:  # PlaceObject (SWF 1-2)
+            br = _SwfBitReader(payload, 0)
+            cid = br.read_u16()
+            depth = br.read_u16()
+            mat = br.read_matrix()
+            alpha = br.read_cxform_alpha(False) if br.byte_pos < len(payload) else 1.0
+            dlist[depth] = _SwfPlacedEntry(cid, mat, alpha)
+        elif tag in (26, 70) and len(payload) >= 3:  # PlaceObject2 / PlaceObject3
+            br = _SwfBitReader(payload, 0)
+            f1 = br.read_u8()
+            _f2 = br.read_u8() if tag == 70 else 0
+            depth = br.read_u16()
+            if (tag == 70) and ((_f2 & 0x08) or ((_f2 & 0x10) and (f1 & 0x02))):
+                br.skip_c_string()
+            has_clip_actions = bool(f1 & 0x80)
+            has_clip_depth = bool(f1 & 0x40)
+            has_name = bool(f1 & 0x20)
+            has_ratio = bool(f1 & 0x10)
+            has_cxform = bool(f1 & 0x08)
+            has_matrix = bool(f1 & 0x04)
+            has_char = bool(f1 & 0x02)
+            has_move = bool(f1 & 0x01)
+
+            cur = dlist.get(depth)
+            cid = cur.char_id if (cur and has_move) else 0
+            mat = cur.matrix if cur else (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            alpha = cur.alpha if cur else 1.0
+
+            if has_char:
+                cid = br.read_u16()
+            if has_matrix:
+                mat = br.read_matrix()
+            if has_cxform:
+                alpha = br.read_cxform_alpha(True)
+            if has_ratio:
+                _ = br.read_u16()
+            if has_name:
+                br.skip_c_string()
+            if has_clip_depth:
+                _ = br.read_u16()
+            _ = has_clip_actions
+            if cid > 0:
+                dlist[depth] = _SwfPlacedEntry(cid, mat, alpha)
+        elif tag == 5 and len(payload) >= 4:  # RemoveObject
+            _, depth = struct.unpack_from("<HH", payload, 0)
+            dlist.pop(depth, None)
+        elif tag == 28 and len(payload) >= 2:  # RemoveObject2
+            depth = struct.unpack_from("<H", payload, 0)[0]
+            dlist.pop(depth, None)
+
+    if not frames and dlist:
+        frames.append(dict(dlist))
+    return frames, sprites
+
+
+class SwfAnimationClip:
     """
-    Extrae la primera imagen rasterizada (DefineBitsLossless/2 o DefineBitsJPEG2)
-    de un archivo SWF estático y retorna un QImage (o None si no contiene bitmap).
+    Motor SWF ligero en Python puro para HyperSpin:
+    soporta tanto bitmaps estáticos (0% CPU por cuadro) como líneas de tiempo animadas
+    cuadro a cuadro (PlaceObject2/3, RemoveObject2, ShowFrame y MovieClips DefineSprite).
     """
+
+    def __init__(
+        self,
+        stage_w: int,
+        stage_h: int,
+        fps: float,
+        bitmaps: dict[int, Any],
+        shapes: dict[int, _SwfShapeDef],
+        frames: list[dict[int, _SwfPlacedEntry]],
+        sprites: dict[int, list[dict[int, _SwfPlacedEntry]]],
+    ):
+        self.stage_w = max(1, int(stage_w))
+        self.stage_h = max(1, int(stage_h))
+        self.fps = max(1.0, min(120.0, float(fps or 24.0)))
+        self.bitmaps = bitmaps
+        self.shapes = shapes
+        self.frames = frames
+        self.sprites = sprites
+
+        has_multi_sprite = any(len(sf) > 1 for sf in sprites.values())
+        self.is_animated: bool = (len(frames) > 1 or has_multi_sprite) and bool(bitmaps or shapes)
+
+        self._static_img = None
+        self._cached_tick: int = -1
+        self._cached_img = None
+        self._cached_rev: int = 1
+
+    @property
+    def frame_count(self) -> int:
+        return max(len(self.frames), max((len(sf) for sf in self.sprites.values()), default=0))
+
+    def first_image(self):
+        if self._static_img is not None:
+            return self._static_img
+        if not self.is_animated and len(self.bitmaps) == 1 and len(self.frames) <= 1:
+            self._static_img = next(iter(self.bitmaps.values()))
+            return self._static_img
+        img, _ = self.render_frame(0.0)
+        if not self.is_animated:
+            self._static_img = img
+        return img
+
+    def _paint_display_list(self, painter, dlist: dict[int, _SwfPlacedEntry], tick: int, depth_guard: int = 0) -> None:
+        if depth_guard > 6:
+            return
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QTransform
+
+        for depth in sorted(dlist.keys()):
+            entry = dlist[depth]
+            if entry.alpha <= 0.005:
+                continue
+            painter.save()
+            painter.setOpacity(painter.opacity() * entry.alpha)
+            m = entry.matrix
+            painter.setTransform(QTransform(m[0], m[1], m[2], m[3], m[4], m[5]), True)
+
+            cid = entry.char_id
+            if cid in self.sprites:
+                sp_frames = self.sprites[cid]
+                if sp_frames:
+                    sub_dl = sp_frames[tick % len(sp_frames)]
+                    self._paint_display_list(painter, sub_dl, tick, depth_guard + 1)
+            elif cid in self.shapes:
+                sh = self.shapes[cid]
+                bx, by, bw, bh = sh.bounds_px
+                bmp = self.bitmaps.get(sh.bitmap_id) if sh.bitmap_id else None
+                if bmp is not None and not bmp.isNull():
+                    painter.drawImage(QRectF(bx, by, bw, bh), bmp, QRectF(bmp.rect()))
+                elif sh.solid_rgba is not None:
+                    r, g, b, a = sh.solid_rgba
+                    painter.fillRect(QRectF(bx, by, bw, bh), QColor(r, g, b, a))
+            elif cid in self.bitmaps:
+                bmp = self.bitmaps[cid]
+                if bmp is not None and not bmp.isNull():
+                    painter.drawImage(0, 0, bmp)
+            painter.restore()
+
+    def render_frame(self, elapsed_s: float) -> tuple[Any, int]:
+        """Retorna `(QImage, dynamic_rev)` del cuadro correspondiente a `elapsed_s`."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QImage, QPainter
+
+        if not self.is_animated:
+            if self._static_img is None:
+                if len(self.bitmaps) == 1 and len(self.frames) <= 1:
+                    self._static_img = next(iter(self.bitmaps.values()))
+                elif self.frames:
+                    canvas = QImage(self.stage_w, self.stage_h, QImage.Format.Format_ARGB32_Premultiplied)
+                    canvas.fill(Qt.GlobalColor.transparent)
+                    p = QPainter(canvas)
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                    self._paint_display_list(p, self.frames[0], 0)
+                    p.end()
+                    self._static_img = canvas
+                elif self.bitmaps:
+                    self._static_img = next(iter(self.bitmaps.values()))
+            return self._static_img, 0
+
+        tick = int(max(0.0, float(elapsed_s)) * self.fps)
+        if tick == self._cached_tick and self._cached_img is not None:
+            return self._cached_img, self._cached_rev
+
+        f_idx = tick % max(1, len(self.frames))
+        dlist = self.frames[f_idx] if self.frames else {}
+        canvas = QImage(self.stage_w, self.stage_h, QImage.Format.Format_ARGB32_Premultiplied)
+        canvas.fill(Qt.GlobalColor.transparent)
+        p = QPainter(canvas)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        self._paint_display_list(p, dlist, tick)
+        p.end()
+
+        self._cached_tick = tick
+        self._cached_img = canvas
+        self._cached_rev += 1
+        return canvas, self._cached_rev
+
+
+_SWF_CLIP_CACHE: dict[int, SwfAnimationClip | None] = {}
+
+
+def decode_swf_clip(raw: bytes) -> SwfAnimationClip | None:
+    """Decodifica un archivo SWF completo (estático o animado cuadro a cuadro) en un SwfAnimationClip."""
     if not raw or len(raw) < 12 or raw[:3] not in (b"CWS", b"FWS"):
         return None
-    try:
-        from PySide6.QtGui import QImage
+    cache_id = hash((len(raw), raw[:64], raw[-64:]))
+    if cache_id in _SWF_CLIP_CACHE:
+        return _SWF_CLIP_CACHE[cache_id]
 
+    try:
         body = zlib.decompress(raw[8:]) if raw[:3] == b"CWS" else raw[8:]
-        if not body:
+        if not body or len(body) < 8:
             return None
-        nbits = body[0] >> 3
-        idx = (5 + nbits * 4 + 7) // 8 + 4
-        while idx + 2 <= len(body):
-            tc = struct.unpack_from("<H", body, idx)[0]
+
+        br = _SwfBitReader(body, 0)
+        _sx, _sy, sw, sh = br.read_rect_px()
+        if br.byte_pos + 4 > len(body):
+            return None
+        fps_fixed, _frame_cnt = struct.unpack_from("<HH", body, br.byte_pos)
+        fps = (fps_fixed / 256.0) if fps_fixed > 0 else 24.0
+        tags_offset = br.byte_pos + 4
+        tags_raw = body[tags_offset:]
+
+        bitmaps: dict[int, Any] = {}
+        shapes: dict[int, _SwfShapeDef] = {}
+        jpeg_tables = b""
+
+        idx = 0
+        ln_total = len(tags_raw)
+        while idx + 2 <= ln_total:
+            tc = struct.unpack_from("<H", tags_raw, idx)[0]
             idx += 2
             tag = tc >> 6
             ln = tc & 0x3F
             if ln == 0x3F:
-                if idx + 4 > len(body):
+                if idx + 4 > ln_total:
                     break
-                ln = struct.unpack_from("<I", body, idx)[0]
+                ln = struct.unpack_from("<I", tags_raw, idx)[0]
                 idx += 4
-            payload = body[idx : idx + ln]
+            payload = tags_raw[idx : idx + ln]
             idx += ln
 
-            if tag in (20, 36) and len(payload) >= 7:
-                _cid, fmt, w, h = struct.unpack_from("<HBHH", payload, 0)
-                if fmt == 5 and w > 0 and h > 0:
-                    pixels = zlib.decompress(payload[7:])
-                    expected = w * h * 4
-                    if len(pixels) >= expected:
-                        # SWF fmt=5: A,R,G,B -> Qt Format_ARGB32_Premultiplied (little-endian: B,G,R,A)
-                        buf = bytearray(expected)
-                        buf[0::4] = pixels[3:expected:4]  # B
-                        buf[1::4] = pixels[2:expected:4]  # G
-                        buf[2::4] = pixels[1:expected:4]  # R
-                        if tag == 36:
-                            buf[3::4] = pixels[0:expected:4]  # A
-                        else:
-                            buf[3::4] = b"\xff" * (w * h)
-                        qfmt = QImage.Format_ARGB32_Premultiplied if tag == 36 else QImage.Format_ARGB32
-                        img = QImage(bytes(buf), w, h, w * 4, qfmt)
-                        return img.copy()
-            elif tag == 21 and len(payload) > 2:
-                data = payload[2:]
-                if data.startswith(b"\xff\xd9\xff\xd8"):
-                    data = data[2:]
-                img = QImage()
-                if img.loadFromData(data):
-                    return img
-            elif tag == 0:
+            if tag == 0:
                 break
+            elif tag == 8:
+                jpeg_tables = payload
+            elif tag in (20, 36):
+                cid, qimg = _decode_swf_lossless_tag(tag, payload)
+                if qimg is not None and not qimg.isNull():
+                    bitmaps[cid] = qimg
+            elif tag in (6, 21, 35, 90):
+                cid, qimg = _decode_swf_jpeg_tag(tag, payload, jpeg_tables)
+                if qimg is not None and not qimg.isNull():
+                    bitmaps[cid] = qimg
+            elif tag in (2, 22, 32, 83):
+                sid, sdef = _parse_swf_shape_tag(tag, payload)
+                if sdef is not None:
+                    shapes[sid] = sdef
+
+        frames, sprites = _parse_swf_timeline_tags(tags_raw)
+        if not bitmaps and not shapes:
+            _SWF_CLIP_CACHE[cache_id] = None
+            return None
+
+        clip = SwfAnimationClip(
+            stage_w=max(1, int(round(sw))),
+            stage_h=max(1, int(round(sh))),
+            fps=fps,
+            bitmaps=bitmaps,
+            shapes=shapes,
+            frames=frames,
+            sprites=sprites,
+        )
+        _SWF_CLIP_CACHE[cache_id] = clip
+        return clip
     except Exception:
+        _SWF_CLIP_CACHE[cache_id] = None
         return None
-    return None
+
+
+def decode_swf_image(raw: bytes):
+    """
+    Extrae el primer cuadro rasterizado de un archivo SWF (estático o animado)
+    y retorna un QImage (o None si no contiene gráficos decodificables).
+    """
+    clip = decode_swf_clip(raw)
+    return clip.first_image() if clip is not None else None
 
 
 def resolve_hyperspin_theme(

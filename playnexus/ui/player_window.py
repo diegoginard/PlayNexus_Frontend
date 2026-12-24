@@ -345,6 +345,7 @@ class PlayerWindow(QMainWindow):
             self._quick_menu_overlay.random_game_requested.connect(self.start_random_roulette)
             self._quick_menu_overlay.search_requested.connect(self.open_quick_search)
             self._quick_menu_overlay.open_manual_requested.connect(self.open_manual_viewer)
+            self._quick_menu_overlay.open_saves_requested.connect(self.open_saves_manager)
             self._quick_menu_overlay.filter_sort_changed.connect(self._on_runtime_filter_sort_changed)
             self._quick_menu_overlay.layout_selected.connect(self._on_quick_layout_selected)
             self._quick_menu_overlay.shader_preset_changed.connect(self._on_quick_shader_changed)
@@ -381,10 +382,28 @@ class PlayerWindow(QMainWindow):
         self._quick_menu_overlay.show()
         self._quick_menu_overlay.raise_()
         self._quick_menu_overlay.setFocus()
+        self._play_player_ui_sound("menu")
 
     def close_quick_menu(self):
         if self._quick_menu_overlay:
             self._quick_menu_overlay.hide()
+        cur = self.layout_stack.currentWidget()
+        if cur:
+            cur.setFocus()
+
+    def open_saves_manager(self):
+        """Abre el gestor de Saves, Savestates y Backups para el juego actual."""
+        if self._is_screensaver_active() or self._is_menu_list(self.current_list_id):
+            return
+        if not self.current_game_id:
+            return
+        cur_game = next((g for g in self.games_cache if g.get("id") == self.current_game_id), None)
+        raw_game = self.db.get_game(self.current_game_id)
+        full_game = enrich_game_dict(raw_game) if raw_game else cur_game
+        if not full_game:
+            return
+        from playnexus.ui.save_dialogs import GameSavesDialog
+        GameSavesDialog(self.db, full_game, parent=self).exec()
         cur = self.layout_stack.currentWidget()
         if cur:
             cur.setFocus()
@@ -794,6 +813,7 @@ class PlayerWindow(QMainWindow):
             self._show_toast(tr("player.toast_fav_added", "⭐ Added to Favorites: {title}", title=title), "#fbbf24")
         else:
             self._show_toast(tr("player.toast_fav_removed", "☆ Removed from Favorites: {title}", title=title), "#cbd5e1")
+        self._play_player_ui_sound("favorite")
 
     def toggle_fps_counter(self):
         """Muestra u oculta el contador de FPS en pantalla y persiste la preferencia."""
@@ -807,12 +827,32 @@ class PlayerWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _play_player_ui_sound(self, event_name: str):
+        try:
+            from playnexus.services.sound_packs import get_sound_pack_manager
+            cur = self.layout_stack.currentWidget() if hasattr(self, "layout_stack") else None
+            muted = bool(getattr(cur, "_media_muted", False)) if cur else False
+            list_row = self.db.get_list(self.current_list_id) if self.current_list_id else None
+            get_sound_pack_manager().play_event(
+                event_name,
+                db=self.db,
+                list_row=dict(list_row) if list_row else None,
+                muted=muted,
+            )
+        except Exception:
+            pass
+
     def pause_active_media(self):
         """Pausa la reproducción en el layout activo al iniciar un emulador (sin destruir el video)."""
         if hasattr(self, "_screensaver_timer"):
             self._screensaver_timer.stop()
         if hasattr(self, "_retro_overlay") and self._retro_overlay is not None:
             self._retro_overlay.stop()
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().pause()
+        except Exception:
+            pass
         active_layout = self.layout_stack.currentWidget()
         if active_layout:
             if hasattr(active_layout, "pause_media") and callable(active_layout.pause_media):
@@ -830,6 +870,11 @@ class PlayerWindow(QMainWindow):
         """Reanuda la reproducción en el layout activo al cerrar el emulador."""
         self._restart_screensaver_timer()
         self._sync_visual_effects()
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().resume()
+        except Exception:
+            pass
         active_layout = self.layout_stack.currentWidget()
         if active_layout:
             if hasattr(active_layout, "resume_media") and callable(active_layout.resume_media):
@@ -848,6 +893,11 @@ class PlayerWindow(QMainWindow):
         self._stop_random_roulette(commit=False)
         if hasattr(self, "_retro_overlay") and self._retro_overlay is not None:
             self._retro_overlay.stop()
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().stop()
+        except Exception:
+            pass
         if getattr(self, "_transition_anim", None) and self._transition_anim.state():
             self._transition_anim.stop()
         for inst in list(self.active_layouts.values()):
@@ -880,6 +930,7 @@ class PlayerWindow(QMainWindow):
         """Retrocede en el historial de navegación (listas de listas o menús)."""
         if not self.navigation_history:
             return
+        self._play_player_ui_sound("back")
         # Detener inmediatamente el audio y video de TODOS los layouts antes de retroceder
         self.stop_all_active_media()
 
@@ -1565,6 +1616,7 @@ class PlayerWindow(QMainWindow):
             self.games_cache = items
             current_layout = self.layout_stack.currentWidget()
             if current_layout:
+                current_layout.list_info = dict(row) if row else None
                 current_layout.set_games(self.games_cache)
                 target_select_id = None
                 if restore_game_id and any(item["id"] == restore_game_id for item in self.games_cache):
@@ -1598,8 +1650,10 @@ class PlayerWindow(QMainWindow):
             )
 
         self.games_cache = filtered
+        row_info = self.db.get_list(self.current_list_id) if self.current_list_id else None
         current_layout = self.layout_stack.currentWidget()
         if current_layout:
+            current_layout.list_info = dict(row_info) if row_info else None
             current_layout.set_games(self.games_cache)
             target_select_id = None
             keep_id = restore_game_id or self.current_game_id

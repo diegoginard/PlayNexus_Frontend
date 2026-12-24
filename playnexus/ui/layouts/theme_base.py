@@ -74,7 +74,8 @@ class CommonThemeLayout(BaseLayout):
     FONT_COUNTER_FILE: str | Path | None = None
     FONT_FILES: list[str | Path | None] = []
 
-    # 3. Recursos compartidos (gtc-common) y puntero/sombra
+    # 3. Recursos compartidos (gtc-common), video de fondo y puntero/sombra
+    BKG_VIDEO: str | Path | None = None
     WHEEL_SHADOW_IMAGE: str | Path | None = None
     COMMON_WHEEL_ART: str | Path | None = None
     COMMON_FRAME: str | Path | None = None
@@ -161,7 +162,15 @@ class CommonThemeLayout(BaseLayout):
         self._want_video_playing = False
         self._media_muted = False
         self.db = None
+        self.list_info: dict[str, Any] | None = None
+        self._known_rom_stems: set[str] = set()
         self._current_video_image: QImage | None = None
+
+        # Canal independiente de video de fondo continuo (100% GPU vía runtime_hook._on_bg_frame)
+        self._bg_player: QMediaPlayer | None = None
+        self._bg_sink: QVideoSink | None = None
+        self._bg_video_image: Any = None
+        self._active_bg_video_path: str = ""
 
         # Sonidos de navegación y selección
         self._sound_effect = QSoundEffect(self)
@@ -348,14 +357,29 @@ class CommonThemeLayout(BaseLayout):
         self._font_slapstick = self._font_title
 
     # -------------------------------------------------------------------------
-    # SONIDO Y AUDIO
+    # SONIDO, SOUND PACKS Y MÚSICA DE FONDO (BGM)
     # -------------------------------------------------------------------------
     def _play_wheel_sound(self):
-        """Reproduce el sonido de navegación al mover la ruleta."""
+        """Reproduce el sonido de navegación al mover la ruleta (Sound Pack o nativo)."""
         if getattr(self, "_media_muted", False):
             return
         try:
-            if self._sound_effect.source().isValid():
+            from playnexus.services.sound_packs import get_sfx_volume_ratio, get_sound_pack_manager
+            res = get_sound_pack_manager().play_event(
+                "nav",
+                db=self.db,
+                list_row=getattr(self, "list_info", None),
+                muted=self._media_muted,
+            )
+            if res in ("played", "muted"):
+                return
+            vol = get_sfx_volume_ratio(self.db) * 0.60
+        except Exception:
+            vol = 0.4
+        try:
+            if self._sound_effect.source().isValid() and vol > 0.001:
+                self._sound_effect.setMuted(False)
+                self._sound_effect.setVolume(min(1.0, vol))
                 self._sound_effect.play()
         except Exception:
             pass
@@ -363,28 +387,83 @@ class CommonThemeLayout(BaseLayout):
     _play_nav_sound = _play_wheel_sound
 
     def _play_select_sound(self):
-        """Reproduce el sonido característico al lanzar o confirmar un juego."""
+        """Reproduce el sonido característico al lanzar o confirmar un juego (Sound Pack o nativo)."""
         if getattr(self, "_media_muted", False):
             return
         try:
-            if self._select_sound_effect.source().isValid():
+            from playnexus.services.sound_packs import get_sfx_volume_ratio, get_sound_pack_manager
+            res = get_sound_pack_manager().play_event(
+                "select",
+                db=self.db,
+                list_row=getattr(self, "list_info", None),
+                muted=self._media_muted,
+            )
+            if res in ("played", "muted"):
+                return
+            vol = get_sfx_volume_ratio(self.db) * 0.75
+        except Exception:
+            vol = 0.5
+        try:
+            if self._select_sound_effect.source().isValid() and vol > 0.001:
+                self._select_sound_effect.setMuted(False)
+                self._select_sound_effect.setVolume(min(1.0, vol))
                 self._select_sound_effect.play()
         except Exception:
             pass
 
-    def _apply_audio_state(self, active: bool):
-        """Aplica estado de silencio/volumen al `QAudioOutput` principal."""
-        if not self.audio_output:
+    def _play_ui_pack_event(self, event_name: str):
+        """Reproduce eventos adicionales de Sound Pack (`back`, `letter`, `favorite`, `menu`)."""
+        if getattr(self, "_media_muted", False):
             return
-        muted = bool(self._media_muted) or (not active)
         try:
-            self.audio_output.setMuted(muted)
-            self.audio_output.setVolume(0.0 if muted else float(self.VIDEO_AUDIO_VOLUME))
+            from playnexus.services.sound_packs import get_sound_pack_manager
+            get_sound_pack_manager().play_event(
+                event_name,
+                db=self.db,
+                list_row=getattr(self, "list_info", None),
+                muted=self._media_muted,
+            )
+        except Exception:
+            pass
+
+    def _sync_bgm_context(self):
+        """Sincroniza la pista o playlist de música de fondo con la lista y el juego confirmados."""
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            game = (
+                self.games[self.selected_index]
+                if (self.games and 0 <= self.selected_index < len(self.games))
+                else None
+            )
+            get_bgm_manager().update_context(
+                db=self.db,
+                list_row=getattr(self, "list_info", None),
+                game=game,
+                layout_dir=getattr(self, "layout_dir", None),
+                muted=bool(self._media_muted),
+                known_rom_stems=getattr(self, "_known_rom_stems", None),
+            )
+        except Exception:
+            pass
+
+    def _apply_audio_state(self, active: bool):
+        """Aplica estado de silencio/volumen al `QAudioOutput` principal y auto-ducking BGM."""
+        muted = bool(self._media_muted) or (not active)
+        if self.audio_output:
+            try:
+                self.audio_output.setMuted(muted)
+                self.audio_output.setVolume(0.0 if muted else float(self.VIDEO_AUDIO_VOLUME))
+            except Exception:
+                pass
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            has_real_video = bool(active and self._pending_video_path)
+            get_bgm_manager().set_video_snap_audio_active((not muted) and has_real_video)
         except Exception:
             pass
 
     def set_media_muted(self, muted: bool):
-        """Silencia o reactiva el audio del video y de los efectos del layout."""
+        """Silencia o reactiva el audio del video, música BGM y efectos del layout."""
         self._media_muted = bool(muted)
         for eff_name, vol in (("_sound_effect", 0.4), ("_select_sound_effect", 0.5)):
             eff = getattr(self, eff_name, None)
@@ -394,7 +473,94 @@ class CommonThemeLayout(BaseLayout):
                     eff.setVolume(0.0 if self._media_muted else vol)
                 except Exception:
                     pass
+        try:
+            from playnexus.services.bgm_manager import get_bgm_manager
+            get_bgm_manager().set_muted(self._media_muted)
+        except Exception:
+            pass
         self._apply_audio_state(active=self._want_video_playing)
+
+    # -------------------------------------------------------------------------
+    # REPRODUCTOR CONTINUO DE VIDEO DE FONDO (BKG_VIDEO / bg_video_path)
+    # -------------------------------------------------------------------------
+    def _ensure_bg_video_player(self):
+        if self._bg_player is not None:
+            return
+        self._bg_sink = QVideoSink(self)
+        self._bg_sink.videoFrameChanged.connect(self._dispatch_bg_frame)
+        self._bg_player = QMediaPlayer(self)
+        self._bg_player.setAudioOutput(None)
+        self._bg_player.setLoops(QMediaPlayer.Infinite)
+        self._bg_player.setVideoSink(self._bg_sink)
+
+    def _dispatch_bg_frame(self, frame):
+        # Despacho dinámico para respetar el wrapper zero-copy GPU de runtime_hook.py
+        self._on_bg_frame(frame)
+
+    def _on_bg_frame(self, frame):
+        """Respaldo software para video de fondo (en modo GPU runtime_hook intercepta a GpuVideoSurface)."""
+        if frame is not None and frame.isValid():
+            img = frame.toImage()
+            if not img.isNull():
+                self._bg_video_image = img
+                self.update()
+
+    def _resolve_effective_bg_video_path(self) -> str:
+        list_bg = str((getattr(self, "list_info", None) or {}).get("bg_video_path") or "").strip()
+        if list_bg and os.path.isfile(list_bg):
+            return list_bg
+        cls_bg = self._resolve_existing_path(getattr(self, "BKG_VIDEO", None))
+        return cls_bg or ""
+
+    def set_background_video(self, video_path: str | None):
+        """Configura o limpia el video de fondo continuo sin afectar la navegación de la ruleta."""
+        clean = str(video_path or "").strip()
+        if not clean or not os.path.isfile(clean):
+            self._active_bg_video_path = ""
+            self._bg_video_image = None
+            gpu_bg = getattr(self, "_gpu_bg_video_surface", None)
+            if gpu_bg is not None:
+                try:
+                    gpu_bg.clear()
+                except Exception:
+                    pass
+            if self._bg_player is not None:
+                try:
+                    self._bg_player.stop()
+                    self._bg_player.setSource(QUrl())
+                except Exception:
+                    pass
+            return
+
+        if self._active_bg_video_path and (
+            os.path.normcase(os.path.abspath(clean))
+            == os.path.normcase(os.path.abspath(self._active_bg_video_path))
+        ):
+            if (
+                self._bg_player is not None
+                and self.isVisible()
+                and self._bg_player.playbackState() != QMediaPlayer.PlayingState
+            ):
+                try:
+                    self._bg_player.play()
+                except Exception:
+                    pass
+            return
+
+        self._active_bg_video_path = clean
+        self._ensure_bg_video_player()
+        if self._bg_player is not None:
+            try:
+                self._bg_player.setSource(QUrl.fromLocalFile(clean))
+                if self.isVisible():
+                    self._bg_player.play()
+            except Exception:
+                pass
+
+    def _sync_background_video(self):
+        if getattr(self, "LAYOUT_NAME", "") == "HyperSpin":
+            return
+        self.set_background_video(self._resolve_effective_bg_video_path())
 
     def set_muted(self, muted: bool):
         self.set_media_muted(muted)
@@ -545,6 +711,11 @@ class CommonThemeLayout(BaseLayout):
                 self.player.pause()
             except Exception:
                 pass
+        if self._bg_player is not None:
+            try:
+                self._bg_player.pause()
+            except Exception:
+                pass
         self._apply_audio_state(active=False)
 
     def _restore_selected_video(self):
@@ -557,6 +728,13 @@ class CommonThemeLayout(BaseLayout):
             if self._pending_video_path or self._want_video_playing:
                 self._pending_video_play_on_show = True
             return
+        if self._bg_player is not None and self._active_bg_video_path:
+            try:
+                if self._bg_player.playbackState() != QMediaPlayer.PlayingState:
+                    self._bg_player.play()
+            except Exception:
+                pass
+        self._sync_bgm_context()
         if self._pending_video_path and os.path.isfile(self._pending_video_path):
             source_url = QUrl.fromLocalFile(self._pending_video_path)
             if (
@@ -598,6 +776,11 @@ class CommonThemeLayout(BaseLayout):
                 self.player.setSource(QUrl())
             except Exception:
                 pass
+        if self._bg_player is not None:
+            try:
+                self._bg_player.pause()
+            except Exception:
+                pass
         self._current_video_image = None
         self.update()
 
@@ -612,9 +795,15 @@ class CommonThemeLayout(BaseLayout):
     def set_games(self, games: list):
         """Carga la lista de juegos, reinicia el enfoque y dispara precarga de wheels."""
         self.games = [dict(g) if hasattr(g, "keys") else g for g in games]
+        self._known_rom_stems = {
+            str(g.get("rom_name") or "").strip().lower()
+            for g in self.games
+            if str(g.get("rom_name") or "").strip()
+        }
         self.selected_index = 0
         self._wheel_spin_offset = 0.0
         self._wheel_pixmaps.clear()
+        self._sync_background_video()
         if self._wheel_worker:
             self._wheel_worker.clear()
         if self.games:
@@ -624,6 +813,7 @@ class CommonThemeLayout(BaseLayout):
             self._reset_wheel_fade()
         else:
             self._clear_selected_media()
+            self._sync_bgm_context()
         self.update()
 
     def _on_games_loaded(self):
@@ -661,6 +851,7 @@ class CommonThemeLayout(BaseLayout):
         game = self.games[self.selected_index]
         gid = game.get("id")
         self.current_game_id = gid
+        self._sync_bgm_context()
         if gid is not None:
             self.game_selected.emit(gid)
 
@@ -825,6 +1016,7 @@ class CommonThemeLayout(BaseLayout):
         self._wheel_spin_offset = 0.0
         self._commit_timer.stop()
         if self.selected_index != prev_idx:
+            self._play_ui_pack_event("letter")
             self._reset_wheel_fade()
             self._preload_around(self.selected_index)
             self.update()
@@ -1088,6 +1280,7 @@ class CommonThemeLayout(BaseLayout):
             self._navigate_steps(5, fast_repeat=fast)
             event.accept()
         elif matches_action(event, ACTION_NAV_BACK, db):
+            self._play_ui_pack_event("back")
             self.nav_back_requested.emit()
             event.accept()
         elif matches_action(event, ACTION_MUTE, db):
@@ -1329,6 +1522,15 @@ class CommonThemeLayout(BaseLayout):
         self._wheel_pixmaps.clear()
         if self._wheel_worker:
             self._wheel_worker.clear()
+
+    def cleanup(self):
+        if self._bg_player is not None:
+            try:
+                self._bg_player.stop()
+                self._bg_player.setSource(QUrl())
+            except Exception:
+                pass
+        super().cleanup()
 
     def closeEvent(self, event):
         self.stop_media()
@@ -1930,6 +2132,9 @@ class ConsoleThemeLayout(CommonThemeLayout):
     # RENDERIZADO DE CAPAS
     # -------------------------------------------------------------------------
     def _layer_bg(self, painter: QPainter, sr: QRect):
+        if isinstance(self._bg_video_image, QImage) and not self._bg_video_image.isNull():
+            painter.drawImage(sr, self._bg_video_image)
+            return
         self._draw_cached_scaled(painter, "bkg", self._pix_bkg, sr.x(), sr.y(), sr.width(), sr.height())
 
     def _layer_video(self, painter: QPainter, sr: QRect):

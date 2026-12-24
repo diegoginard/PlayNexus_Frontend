@@ -1,6 +1,6 @@
-# Guía de Creación de Layouts para PlayNexus
+# Guía de Creación y Arquitectura de Layouts para PlayNexus (v1.12.0)
 
-Este documento define el estándar oficial para crear un nuevo tema visual (`theme_layout.py`) en PlayNexus. Seguir esta guía garantiza compatibilidad con el sistema de descubrimiento automático, los controles, la gestión de medios y la navegación.
+Este documento define el estándar oficial para crear, personalizar y mantener temas visuales (`theme_layout.py` y `Theme.xml` de HyperSpin) en PlayNexus, garantizando renderizado **100 % GPU (OpenGL)** a >60 FPS, compatibilidad total con **🎨 Layout Studio**, audio ambiental (**BGM** + **Sound Packs**) y navegación diferida (*Commit on Release*).
 
 ---
 
@@ -64,12 +64,19 @@ COMMON_DIR = LAYOUT_DIR.parent / "gtc-common"
 
 ---
 
-### 2. Definición de la clase
+### 2. Definición de la clase y arquitectura base (`CommonThemeLayout` / `ConsoleThemeLayout`)
 
-La clase **debe** llamarse exactamente `ThemeLayout` y heredar de `BaseLayout`.
+La clase **debe** llamarse exactamente `ThemeLayout`. Para nuevos layouts temáticos se recomienda heredar de `ConsoleThemeLayout` o `CommonThemeLayout` (`playnexus/ui/layouts/theme_base.py`), que centralizan:
+- Motor de ruleta curva de 14 nodos compatible con `_WheelGpuCollector` (OpenGL).
+- Navegación con *Commit on Release* (`~180 ms`) sin pausar videos durante el giro.
+- Canal continuo de video de fondo en GPU (`BKG_VIDEO` / `bg_video_path` por lista).
+- Integración automática con **Sound Packs** (`nav`, `select`, `back`, `letter`, `favorite`, `menu`) y **BgmManager** (música de fondo por juego/sistema/global con *Auto-Ducking*).
+- Animaciones compartidas declarativas mediante `def configure_animations(self):` (`animate_avatar`, `animate_logo`, `animate_cart`, `animate_disc`, `animate_boxart`, `animate_flyer`, `animate_pointer`).
 
 ```python
-class ThemeLayout(BaseLayout):
+from playnexus.ui.layouts.theme_base import ConsoleThemeLayout
+
+class ThemeLayout(ConsoleThemeLayout):
     LAYOUT_NAME        = "Nombre Del Sistema"
     LAYOUT_DESCRIPTION = "Descripción breve del layout"
 
@@ -125,9 +132,26 @@ Define qué carpetas de medios necesita el layout. El sistema las detecta autom�
 
 ```python
     # -------------------------------------------------------------------------
-    # RECURSOS LOCALES PROPIOS DEL LAYOUT
+    # ORDEN ESTRICTO DE CABECERA: 1) MEDIA_REQUIREMENTS -> 2) FUENTES -> 3) MEDIOS -> 4) GEOMETRÍA
     # -------------------------------------------------------------------------
+    # Tipografías del tema
+    FONT_TITLE_FILE = "BebasNeue Bold.otf"     # Fuente para títulos principales
+    FONT_MAIN_FILE  = "Handel Gothic BT.ttf"   # Fuente para info general, contadores y año
+    FONT_FILES      = [FONT_TITLE_FILE, FONT_MAIN_FILE]
+
+    # Recursos compartidos desde gtc-common
+    SCANLINES_IMAGE    = COMMON_DIR / "art" / "scanlines_1920.png"
+    SCRATCHES_IMAGE    = None
+    WHEEL_SHADOW_IMAGE = COMMON_DIR / "wheel" / "wheel_shadow.png"
+    COMMON_WHEEL_ART   = COMMON_DIR / "art" / "wheel_art.png"
+    COMMON_FRAME       = COMMON_DIR / "art" / "frame.png"
+    STATIC_VIDEO       = COMMON_DIR / "videos" / "static.mp4"
+    SOUND_NAV          = COMMON_DIR / "sounds" / "joystick.mp3"
+    SOUND_SELECT       = COMMON_DIR / "sounds" / "Mame_coin.mp3"
+
+    # Recursos locales del layout (usar None cuando un recurso sea opcional)
     BKG_IMAGE           = LAYOUT_DIR / "bkg.jpg"
+    BKG_VIDEO           = None                              # Video de fondo animado opcional (.mp4/.webm)
     TV_IMAGE            = LAYOUT_DIR / "tv.png"
     CONSOLE_IMAGE       = LAYOUT_DIR / "console.png"
     CONSOLE_COVER_IMAGE = LAYOUT_DIR / "console_cover.png"  # o None si no existe
@@ -135,21 +159,10 @@ Define qué carpetas de medios necesita el layout. El sistema las detecta autom�
     AVATAR_IMAGE        = LAYOUT_DIR / "avatar.png"
     LOGO_IMAGE          = LAYOUT_DIR / "logo.png"
     CARTART_IMAGE       = LAYOUT_DIR / "cartart.png"
+    DISCART_IMAGE       = None
     BOXART_IMAGE        = LAYOUT_DIR / "boxart.png"         # o None si no existe
     WHEEL_IMAGE         = LAYOUT_DIR / "wheel.png"
     POINTER_IMAGE       = LAYOUT_DIR / "pointers" / "default.png"
-    # Tipografías del tema (declaradas directamente al inicio para modificarlas fácilmente)
-    FONT_TITLE_FILE = "BebasNeue Bold.otf"    # Fuente para títulos principales
-    FONT_MAIN_FILE  = "Handel Gothic BT.ttf"   # Fuente para info general, contadores y año
-    FONT_FILES      = [FONT_TITLE_FILE, FONT_MAIN_FILE]
-
-    # Recursos compartidos desde gtc-common
-    WHEEL_SHADOW_IMAGE = COMMON_DIR / "wheel" / "wheel_shadow.png"
-    COMMON_WHEEL_ART   = COMMON_DIR / "art" / "wheel_art.png"
-    COMMON_FRAME       = COMMON_DIR / "art" / "frame.png"
-    STATIC_VIDEO       = COMMON_DIR / "videos" / "static.mp4"
-    SOUND_NAV          = COMMON_DIR / "sounds" / "joystick.mp3"
-    SOUND_SELECT       = COMMON_DIR / "sounds" / "Mame_coin.mp3"
 ```
 
 > [!TIP]
@@ -321,49 +334,56 @@ No se necesita registro manual. El nombre de la carpeta es el identificador del 
 
 ---
 
-## 12. Catálogo de Layouts Oficiales Activos
+## 12. Catálogo de Layouts Oficiales Activos (20 Layouts)
 
 | Layout | Tipo de Soporte | Medios Requeridos | Elementos Destacados |
 |--------|-----------------|-------------------|----------------------|
+| **HyperSpin** | Motor Universal `Theme.xml` + `.SWF` (100 % GPU) | `wheel`, `video`, `marquee` (Pointers), `bezel` (Themes) | Compositor OpenGL nativo, animaciones `.SWF` cuadro a cuadro (`SwfAnimationClip`), `Artwork1..5`, `<reloadbackgrounds>`, video de fondo continuo, `<particles>`, marco `Video.png` y fade de ruleta a los 3 s |
 | **At-The-Arcade Flex** | Gabinete Arcade | `video`, `wheel`, `cabinet`, `flyer`, `marquee`, `bezel` | Mueble arcade frontal, marquesina iluminada, monitor CRT con scratches y scanlines, flyer deslizante y ruleta curva |
-| **HyperSpin** | Themes HyperSpin (`Theme.xml`) | `wheel`, `video`, `marquee` (Pointers), `bezel` (Themes) | Intérprete universal de themes HyperSpin (carpetas o `.zip`), escalado `1024×768 → 1920×1080`, `Video.png` con `overlayoffsetx/y`, `Artwork1..4` animados y fade de ruleta a los 3 s |
 | **Main Menu** | Menú de Sistemas | `video`, `wheel` | Video temático a pantalla completa, ruleta de logotipos de sistemas y barra inferior |
+| **Atari Jaguar** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción tridimensional en ranura de consola, mecha robot animado |
+| **Atari Jaguar CD** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, rotación de CD a 60 FPS, avatar robot animado |
+| **NEC PC-FX** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, giro continuo de disco CD a 60 FPS, carátula dinámica, avatar temático animado |
 | **NEC TurboGrafx-16** | Cartucho (HuCard) | `video`, `wheel`, `cartart` | TV CRT, animación de inserción vertical en consola, tapa de ranura, nave espacial animada |
 | **NEC TurboGrafx-CD** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, giro continuo de disco CD a 60 FPS, carátula dinámica, nave espacial animada |
-| **NEC PC-FX** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, giro continuo de disco CD a 60 FPS, carátula dinámica, avatar temático animado |
-| **Atari Jaguar** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción tridimensional en ranura de consola, mecha robot animado |
-| **Atari Jaguar CD** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, rotación de CD de 60 FPS, avatar robot animado |
-| **Sega Genesis** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción en ranura, avatar Sonic animado |
-| **Sega CD** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, rotación de CD a 60 FPS, avatar Sonic animado |
-| **Sega 32X** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción en add-on 32X, avatar Knuckles animado |
-| **Sega Saturn** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, rotación continua de CD, avatar animado |
-| **Sony Playstation** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, rotación de disco negro PlayStation, avatar Crash Bandicoot |
-| **Nintendo 64** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción frontal, avatar Mario 64 |
-| **Super Nintendo** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción vertical en SNES, avatar Mario animado |
+| **Nintendo 64** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción frontal en consola N64, avatar Mario 64 flotante |
 | **Nintendo Gameboy Advance** | Consola Portátil | `video`, `wheel`, `cartart`, `boxart` | Pantalla LCD integrada en consola GBA, inserción de cartucho, carátula en primer plano, avatar Link animado |
+| **Nintendo Gamecube** | Mini-DVD Óptico | `video`, `wheel`, `cartart`, `boxart` | TV CRT, disco óptico giratorio, consola GameCube con joystick y carátula animada |
+| **Nintendo Virtual Boy** | Cartucho / Visor 3D | `video`, `wheel`, `cartart`, `boxart` | Estética roja estereoscópica Virtual Boy, inserción de cartucho y carátula deslizante |
+| **Sega 32X** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción en add-on 32X, avatar Knuckles animado |
+| **Sega CD** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, rotación de CD a 60 FPS, avatar Sonic animado |
+| **Sega Dreamcast** | Disco GD-ROM | `video`, `wheel`, `cartart`, `boxart` | TV CRT, giro continuo de GD-ROM a 60 FPS, consola Dreamcast y boxart animado |
+| **Sega Genesis** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción en ranura Mega Drive / Genesis, avatar Sonic animado |
+| **Sega Saturn** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, rotación continua de CD, consola Saturn y avatar animado |
+| **Sony Playstation** | Disco CD-ROM | `video`, `wheel`, `cartart` | TV CRT, rotación de disco negro PlayStation, avatar Crash Bandicoot |
+| **Sony PlayStation Portable** | Portátil / UMD | `video`, `wheel`, `cartart`, `boxart` | Pantalla panorámica integrada en consola PSP, disco UMD y carátula vertical |
+| **Super Nintendo Entertainment System** | Cartucho | `video`, `wheel`, `cartart` | TV CRT, inserción vertical en SNES, avatar Mario animado |
 
 ---
 
-## 13. Integración con Layout Studio (v1.1.0)
+## 13. Integración con Layout Studio 2.0 y Editor Visual HyperSpin
 
-El editor **🎨 Layout Studio** (`playnexus/ui/layout_studio/`) opera directamente sobre el código real de cada `theme_layout.py`:
+El editor **🎨 Layout Studio** (`playnexus/ui/layout_studio/`) opera directamente sobre el código real de cada `theme_layout.py` y también sobre los archivos `Theme.xml` de **HyperSpin**:
 
-- **Introspección en vivo sin diccionarios paralelos:** El Studio instancia silenciosamente `ThemeLayout`, analiza el orden de pintado de `paintEvent` mediante AST y mide la caja delimitadora real (`orig_rect` en espacio canónico `1920x1080`) de cada capa pintada por el layout, incluyendo todos los recursos locales y los compartidos de `gtc-common` (`wheel_shadow.png`, `scanlines_1920.png`, `frame.png`, punteros, etc.).
-- **Persistencia limpia mediante `STUDIO_ELEMENTS`:** Cuando se guardan cambios desde Layout Studio, las constantes originales de `theme_layout.py` se conservan intactas (evitando doble reescalado) y al final del archivo se anexa el bloque `# --- PLAYNEXUS STUDIO OVERRIDES START ---` con `STUDIO_ELEMENTS` e `install_studio_overrides`, aplicando posición, escala, orden Z, visibilidad y deformación de perspectiva de 4 puntos (`corner_pins`) tanto en el Sandbox como en el Frontend.
-- **Restablecimiento y copias de seguridad:** Antes de guardar, Layout Studio crea automáticamente una copia en `Layouts/<NombreTema>/backups/`. El botón `🔄 Restablecer Cambios` restaura la geometría original del `theme_layout.py`.
+- **Introspección en vivo sin diccionarios paralelos:** El Studio instancia silenciosamente `ThemeLayout`, analiza el orden de pintado y mide la caja delimitadora real (`orig_rect` en espacio canónico `1920x1080`) de cada capa pintada por el layout, incluyendo recursos locales y compartidos de `gtc-common`.
+- **Persistencia limpia mediante `STUDIO_ELEMENTS`:** Al guardar un layout Python, las constantes originales de `theme_layout.py` se conservan intactas y se anexa `# --- PLAYNEXUS STUDIO OVERRIDES START ---` con `STUDIO_ELEMENTS` e `install_studio_overrides`, aplicando posición, escala, orden Z, opacidad, shaders, partículas y `corner_pins` de 4 puntos tanto en el Sandbox como en el Frontend.
+- **Modo WYSIWYG HyperSpin (`Theme.xml` en caliente):** Al elegir `HyperSpin` en Layout Studio, permite seleccionar la lista y el ítem/sistema activo, arrastrar/escalar/rotar `video` y `artwork1..5` sobre el lienzo `1920×1080`, editar todos los atributos de animación (`type`, `start`, `time`, `delay`, `rest`, `below`, `overlaybelow`, `overlayoffsetx/y`), editar el `Theme.xml` en vivo, scrubbear las animaciones (incluidos `.swf` cuadro a cuadro) a 60 FPS y guardar con backup automático y *hot-reload* por `mtime` sin reiniciar el configurador.
+- **Restablecimiento y copias de seguridad:** Antes de guardar, Layout Studio crea automáticamente una copia en `Layouts/<NombreTema>/backups/`.
 
 ---
 
-## 14. Layout Universal HyperSpin (`Layouts/HyperSpin/`) — v1.11.0
+## 14. Motor Universal HyperSpin 100 % GPU (`Layouts/HyperSpin/`) — v1.12.0
 
-El layout **`HyperSpin`** (`Layouts/HyperSpin/theme_layout.py` + `playnexus/services/hyperspin_theme.py`) permite reutilizar themes nativos de **HyperSpin** (tanto carpetas descomprimidas como archivos `.zip`) dentro de listas de juegos o Menús de Sistemas:
+El layout **`HyperSpin`** (`Layouts/HyperSpin/theme_layout.py` + `playnexus/services/hyperspin_theme.py`) ejecuta themes nativos de **HyperSpin** (tanto carpetas descomprimidas como archivos `.zip`) a >60 FPS sobre OpenGL:
 
 - **Requerimientos de Medios (`MEDIA_REQUIREMENTS`):**
   - `wheel`: **Logos Wheel** (ruleta curva con fade automático tras `WHEEL_FADEOUT_DELAY_MS = 3000` ms de inactividad).
-  - `video`: **Carpeta Videos** dedicada para los videos de cada ítem/theme (con fallback al `.mp4` interno del theme si existiera; si no tiene theme/video, no reproduce nada).
+  - `video`: **Carpeta Videos** dedicada para los videos de cada ítem/theme (con fallback al `.mp4` interno del theme si existiera; si un ítem no tiene theme/video, no reproduce nada).
   - `marquee`: **Carpeta Pointers** dedicada por theme (`<Nombre>.png`, fallback a `<Carpeta Pointers>/default.png` y luego a `Layouts/HyperSpin/pointers/default.png`, conservando relación de aspecto y animación).
   - `bezel`: **Carpeta Themes HyperSpin** donde residen las subcarpetas/zips (`<rom_name>/`, `<NombreSistema>/`, `Default/` o `Theme.xml` directo).
-- **Motor `Theme.xml` (`1024×768 → 1920×1080`):**
-  - Posiciones escaladas al lienzo `1920×1080` y tamaños uniformes (`1080/768`) para evitar deformaciones.
-  - Dibuja `Background`, `Artwork1..4` (con animaciones `fade`, `bounce`, `ease`, `grow`, `start`, `delay`, `time` y `rest` como `hover`, `hover horizontal` y `pulse`), y el bloque `<video>` + marco `Video.png` respetando `below`, `overlaybelow`, `overlayoffsetx` y `overlayoffsety`.
+- **Capacidades del Compositor GPU y Decodificador `.SWF`:**
+  - **Renderizado 100 % OpenGL (`GpuSceneViewport`):** Video Snap y video de fondo continuo (`Background.mp4`/`.webm` o `bg_video_path`) decodificados directo en shader (`NV12`/`YUV420P`/`RGBA`) vía `GpuVideoSurface` sin `frame.toImage()`; capas `artwork1..5`, ruleta, sombra, puntero y pie loteados en `GpuQuadCommand`, con respaldo automático a `QPainter` bajo `software`.
+  - **Animaciones `.SWF` Cuadro a Cuadro (`SwfAnimationClip`):** Decodifica bitmaps (`DefineBitsLossless/2` ARGB/paleta y `DefineBitsJPEG2/3/4` con alfa zlib), formas (`DefineShape/2/3/4`), transformaciones de línea de tiempo (`PlaceObject/2/3`, `RemoveObject/2`, `ShowFrame`) y MovieClips anidados (`DefineSprite`), actualizando su textura en VRAM *in-place* (`dynamic_rev`) solo cuando avanza el cuadro del clip.
+  - **Fondos Múltiples y Partículas:** Soporta `<reloadbackgrounds>` (ciclando suavemente `Background.png`, `Background2.png`, `Background3.png`...) y etiquetas `<particles>` / atributo `particles="..."` sobre el sistema de partículas GPU/overlay.
+  - **Curvas de Animación Completas (`1920×1080` y `1024×768`):** Soporta tanto `Theme.xml` normalizados a `1920×1080` como originales `1024×768`, animando `artwork1..5` y `<video>` (`linear`, `ease`, `elastic`, `elastic bounce`, `bounce`, `bounce random`, `grow`, `grow center`, `grow x`, `grow y`, `flip`, `sweep`, `chase`, `fade`, `blur`, `pixelate`, `flag`, `rain`, `arc`, `pendulum`, `stripes`, `none` y estados `rest` como `hover`, `hover vertical`, `hover horizontal`, `rock`, `fast rock`, `pulse`, `pulse fast`, `shake`).
 
