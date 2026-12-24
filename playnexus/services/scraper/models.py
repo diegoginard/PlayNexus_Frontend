@@ -146,7 +146,7 @@ MAX_SCRAPER_WORKERS: int = 20
 class ScraperConfig:
     """Preferencias y credenciales del Scraper almacenadas en config/settings.txt."""
 
-    preferred_provider: str = "auto"  # "auto" | "libretro" | "arcadedb" | "screenscraper"
+    preferred_provider: str = "auto"  # "auto" | "libretro" | "arcadedb" | "launchbox" | "screenscraper"
     region_priority: tuple[str, ...] = DEFAULT_REGION_PRIORITY
     language: str = "es"
     ss_devid: str = ""
@@ -229,7 +229,7 @@ def load_scraper_config(db: Any | None) -> ScraperConfig:
         timeout = 18.0
 
     provider = _get("scraper_provider", "auto").strip().lower()
-    if provider not in ("auto", "libretro", "arcadedb", "screenscraper"):
+    if provider not in ("auto", "libretro", "arcadedb", "launchbox", "screenscraper"):
         provider = "auto"
 
     lang = _get("scraper_language", "es").strip().lower()
@@ -316,6 +316,22 @@ _SUBTYPE_SHORT_LABELS: dict[str, str] = {
     "screenmarquee": "Screen",
     "marquee": "Cabinet",
     "cab-2d": "2D",
+    "box - 3d": "3D",
+    "box - front": "Front",
+    "box - front - reconstructed": "Reconstructed",
+    "fanart - box - front": "Fanart Box",
+    "clear logo": "Clear Logo",
+    "cart - 3d": "Cart 3D",
+    "cart - front": "Cart",
+    "disc": "Disc",
+    "advertisement flyer - front": "Flyer Front",
+    "advertisement flyer - back": "Flyer Back",
+    "arcade - cabinet": "Cabinet",
+    "arcade - controls information": "Controls",
+    "arcade - marquee": "Marquee",
+    "banner": "Banner",
+    "arcade - bezel": "Bezel",
+    "fanart - background": "Fanart BG",
 }
 
 
@@ -390,7 +406,7 @@ class ScrapeJobOptions:
     """Opciones elegidas por el usuario para un lote de scraping en Rom Manager."""
 
     system_key: str
-    provider_mode: str  # "auto" | "libretro" | "arcadedb" | "screenscraper"
+    provider_mode: str  # "auto" | "libretro" | "arcadedb" | "launchbox" | "screenscraper"
     target_slots: tuple[str, ...]
     overwrite_existing: bool = False
     update_empty_metadata: bool = True

@@ -1312,3 +1312,14 @@ class Database:
         self._store._dirty_lists.add(lid)
         self._store.flush()
         return removed
+
+
+VALID_VIDEO_DRIVERS: tuple[str, ...] = ("d3d11", "d3d12", "opengl")
+
+
+def normalize_video_driver(value: str | None) -> str:
+    """Normaliza `video_driver` a motores gráficos compatibles ('d3d11', 'd3d12' u 'opengl')."""
+    clean = str(value or "").strip().lower()
+    if clean in VALID_VIDEO_DRIVERS:
+        return clean
+    return "d3d11"

@@ -1892,6 +1892,7 @@ class RomManagerWidget(QWidget):
         self.btn_delete_game.setEnabled(False)
         self.table.setRowCount(0)
         self.table.setColumnCount(0)
+        self._applied_table_headers = ()
         self.slots_list.clear()
         self.rom_info_title.setText(tr("rom_mgr.no_rom_selected", "No ROM selected"))
         self.rom_info_sub.setText("—")
@@ -2254,7 +2255,10 @@ class RomManagerWidget(QWidget):
         col_headers.append(tr("rom_mgr.col_options", "Options"))
 
         schema_key = tuple(col_headers)
-        schema_changed = (schema_key != self._applied_table_headers)
+        schema_changed = (
+            schema_key != self._applied_table_headers
+            or self.table.columnCount() != len(col_headers)
+        )
         if schema_changed:
             self.table.setColumnCount(len(col_headers))
             self.table.setHorizontalHeaderLabels(col_headers)

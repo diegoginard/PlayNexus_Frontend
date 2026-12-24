@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import math
 import os
 import time
@@ -73,6 +74,9 @@ class ThemeLayout(CommonThemeLayout):
     SHADER_PRESET = None
     SHADER_TARGET = "tv_rect"
     PARTICLE_PRESET = None
+    HS_PIX_CACHE_MAX = 128
+    HS_SWF_CACHE_MAX = 48
+    HS_PATH_KEY_CACHE_MAX = 256
 
     def __init__(self, theme_name: str = "HyperSpin", parent=None):
         super().__init__(theme_name=theme_name, parent=parent)
@@ -80,9 +84,9 @@ class ThemeLayout(CommonThemeLayout):
         self._hs_theme_idx: int = -1
         self._studio_theme_overrides: dict[str, HyperSpinThemeSpec] = {}
         self._default_pix_pointer: QPixmap | None = self._pix_pointer
-        self._hs_pix_cache: dict[str, QPixmap] = {}
-        self._hs_swf_cache: dict[str, SwfAnimationClip | None] = {}
-        self._hs_path_key_cache: dict[str, str] = {}
+        self._hs_pix_cache: OrderedDict[str, QPixmap] = OrderedDict()
+        self._hs_swf_cache: OrderedDict[str, SwfAnimationClip | None] = OrderedDict()
+        self._hs_path_key_cache: OrderedDict[str, str] = OrderedDict()
         self._hs_max_entrance_s: float = 0.0
         self._hs_has_continuous_fx: bool = False
 
@@ -177,11 +181,21 @@ class ThemeLayout(CommonThemeLayout):
         elapsed_s = self._hs_anim_clock.elapsed() / 1000.0
         if (not self._hs_has_continuous_fx) and elapsed_s > (self._hs_max_entrance_s + 0.15):
             self._hs_anim_timer.stop()
-        if self.isVisible():
+        win = self.window()
+        if self.isVisible() and not (win is not None and win.isMinimized()):
             if self.is_gpu_active() and self._gpu_viewport is not None:
                 self._gpu_viewport.update()
             else:
                 super().update()
+
+    def _pause_ambient_timers(self):
+        super()._pause_ambient_timers()
+        if hasattr(self, "_hs_anim_timer") and self._hs_anim_timer.isActive():
+            self._hs_anim_timer.stop()
+
+    def _resume_ambient_timers(self):
+        super()._resume_ambient_timers()
+        self._sync_hs_anim_timer_state()
 
     # ------------------------------------------------------------------
     # Video Snap y Video de Fondo Continuo en GPU (sin frame.toImage())
@@ -310,6 +324,7 @@ class ThemeLayout(CommonThemeLayout):
         if path:
             cached_k = self._hs_path_key_cache.get(path)
             if cached_k is not None:
+                self._hs_path_key_cache.move_to_end(path)
                 return cached_k
             try:
                 st = os.stat(path)
@@ -317,6 +332,8 @@ class ThemeLayout(CommonThemeLayout):
             except OSError:
                 ck = path
             self._hs_path_key_cache[path] = ck
+            while len(self._hs_path_key_cache) > self.HS_PATH_KEY_CACHE_MAX:
+                self._hs_path_key_cache.popitem(last=False)
             return ck
         if raw_bytes:
             return f"bytes:{hash((len(raw_bytes), raw_bytes[:48], raw_bytes[-48:]))}"
@@ -334,6 +351,7 @@ class ThemeLayout(CommonThemeLayout):
         if not key:
             return None
         if key in self._hs_swf_cache:
+            self._hs_swf_cache.move_to_end(key)
             return self._hs_swf_cache[key]
         data = raw_bytes
         if not data and path and os.path.isfile(path):
@@ -343,6 +361,8 @@ class ThemeLayout(CommonThemeLayout):
                 data = None
         clip = decode_swf_clip(data) if data else None
         self._hs_swf_cache[key] = clip
+        while len(self._hs_swf_cache) > self.HS_SWF_CACHE_MAX:
+            self._hs_swf_cache.popitem(last=False)
         return clip
 
     def _resolve_drawable_frame(
@@ -369,6 +389,10 @@ class ThemeLayout(CommonThemeLayout):
             if key not in self._hs_pix_cache:
                 q0 = clip.first_image()
                 self._hs_pix_cache[key] = QPixmap.fromImage(q0) if (q0 is not None and not q0.isNull()) else QPixmap()
+                while len(self._hs_pix_cache) > self.HS_PIX_CACHE_MAX:
+                    self._hs_pix_cache.popitem(last=False)
+            else:
+                self._hs_pix_cache.move_to_end(key)
             pm = self._hs_pix_cache[key]
             return (pm, ("hs_pm", pm.cacheKey()), None, pm.width(), pm.height()) if not pm.isNull() else (None, None, None, 0, 0)
 
@@ -383,6 +407,10 @@ class ThemeLayout(CommonThemeLayout):
             elif raw_bytes:
                 pm.loadFromData(raw_bytes)
             self._hs_pix_cache[key] = pm
+            while len(self._hs_pix_cache) > self.HS_PIX_CACHE_MAX:
+                self._hs_pix_cache.popitem(last=False)
+        else:
+            self._hs_pix_cache.move_to_end(key)
         pm = self._hs_pix_cache[key]
         if pm.isNull():
             return None, None, None, 0, 0

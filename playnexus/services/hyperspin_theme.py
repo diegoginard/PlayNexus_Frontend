@@ -4,6 +4,7 @@ para el layout universal HyperSpin de PlayNexus.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import math
 import os
 import struct
@@ -184,7 +185,8 @@ def parse_hyperspin_xml(xml_data: bytes | str, source_path: str = "") -> HyperSp
     return spec
 
 
-_THEME_CACHE: dict[str, tuple[Any, str, str, HyperSpinThemeSpec | None]] = {}
+_THEME_CACHE: OrderedDict[str, tuple[Any, str, str, HyperSpinThemeSpec | None]] = OrderedDict()
+_THEME_CACHE_MAX = 256
 
 
 def clear_hyperspin_theme_cache() -> None:
@@ -996,7 +998,16 @@ class SwfAnimationClip:
         return canvas, self._cached_rev
 
 
-_SWF_CLIP_CACHE: dict[int, SwfAnimationClip | None] = {}
+_SWF_CLIP_CACHE: OrderedDict[int, SwfAnimationClip | None] = OrderedDict()
+_SWF_CLIP_CACHE_MAX = 64
+
+
+def _cache_swf_clip(cache_id: int, clip: SwfAnimationClip | None) -> SwfAnimationClip | None:
+    _SWF_CLIP_CACHE[cache_id] = clip
+    _SWF_CLIP_CACHE.move_to_end(cache_id)
+    while len(_SWF_CLIP_CACHE) > _SWF_CLIP_CACHE_MAX:
+        _SWF_CLIP_CACHE.popitem(last=False)
+    return clip
 
 
 def decode_swf_clip(raw: bytes) -> SwfAnimationClip | None:
@@ -1005,6 +1016,7 @@ def decode_swf_clip(raw: bytes) -> SwfAnimationClip | None:
         return None
     cache_id = hash((len(raw), raw[:64], raw[-64:]))
     if cache_id in _SWF_CLIP_CACHE:
+        _SWF_CLIP_CACHE.move_to_end(cache_id)
         return _SWF_CLIP_CACHE[cache_id]
 
     try:
@@ -1059,8 +1071,7 @@ def decode_swf_clip(raw: bytes) -> SwfAnimationClip | None:
 
         frames, sprites = _parse_swf_timeline_tags(tags_raw)
         if not bitmaps and not shapes:
-            _SWF_CLIP_CACHE[cache_id] = None
-            return None
+            return _cache_swf_clip(cache_id, None)
 
         clip = SwfAnimationClip(
             stage_w=max(1, int(round(sw))),
@@ -1071,11 +1082,9 @@ def decode_swf_clip(raw: bytes) -> SwfAnimationClip | None:
             frames=frames,
             sprites=sprites,
         )
-        _SWF_CLIP_CACHE[cache_id] = clip
-        return clip
+        return _cache_swf_clip(cache_id, clip)
     except Exception:
-        _SWF_CLIP_CACHE[cache_id] = None
-        return None
+        return _cache_swf_clip(cache_id, None)
 
 
 def decode_swf_image(raw: bytes):
@@ -1113,6 +1122,7 @@ def resolve_hyperspin_theme(
         else:
             cur_stamp = _compute_root_stamp(src_target)
         if cur_stamp is not None and cur_stamp == cached_stamp:
+            _THEME_CACHE.move_to_end(cache_key)
             return cached_spec
 
     root = Path(root_str)
@@ -1156,6 +1166,9 @@ def resolve_hyperspin_theme(
         stamp = _compute_root_stamp(src_target)
 
     _THEME_CACHE[cache_key] = (stamp, src_kind, src_target, resolved)
+    _THEME_CACHE.move_to_end(cache_key)
+    while len(_THEME_CACHE) > _THEME_CACHE_MAX:
+        _THEME_CACHE.popitem(last=False)
     return resolved
 
 

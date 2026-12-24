@@ -1,5 +1,12 @@
 # Configuración del Sistema PlayNexus (Texto Plano)
 app_language = es
+audio_bgm_duck_percent = 22
+audio_bgm_ducking = true
+audio_bgm_enabled = true
+audio_bgm_global_path = 
+audio_bgm_volume = 45
+audio_sfx_volume = 70
+audio_sound_pack = layout
 control_close_emulator = F4
 control_close_frontend = Escape
 control_mute_video = M
@@ -46,6 +53,9 @@ list_9_layout = At-The-Arcade Flex
 ra_api_key_enc = enc1:I1DQahI2F8FVmozly6QxuBGk4Y4HDD6iVZ7l3Ig-blScSMDiHHKqAs9YR8bGDCxb3rMZyFVofGrB29njzWGTgJtEtH_dQJXAmRkHO1QmsZE=
 ra_show_badge = true
 ra_username = diegoginard
+save_autobackup_enabled = true
+save_backup_dir = 
+save_backup_max_keep = 10
 scraper_cache_enabled = true
 scraper_language = es
 scraper_max_workers = 7
@@ -78,7 +88,7 @@ target_screen = 0
 toolkit_ffmpeg_path = tools/ffmpeg/ffmpeg.exe
 video_custom_height = 768
 video_custom_width = 1360
-video_driver = vulkan
+video_driver = opengl
 video_mode = fullscreen
 video_monitor = 0
 video_resolution = system

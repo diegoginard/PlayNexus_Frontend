@@ -3,9 +3,11 @@ Utilidades HTTP con stdlib (urllib), hashing incremental de ROMs y validación b
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
+import posixpath
 import threading
 import time
 import urllib.error
@@ -50,11 +52,38 @@ class ProviderRateLimiter:
         return not (cancel_check and cancel_check())
 
 
+def _resolve_github_raw_symlink(current_url: str, payload: bytes, content_type: str) -> str | None:
+    """Resuelve symlinks Git (`text/plain` con ruta relativa) devueltos por raw.githubusercontent.com."""
+    if not current_url.startswith("https://raw.githubusercontent.com/"):
+        return None
+    if "text/plain" not in (content_type or "").lower():
+        return None
+    if not payload or len(payload) > 512:
+        return None
+    try:
+        rel = payload.decode("utf-8", errors="strict").strip()
+    except Exception:
+        return None
+    if not rel or "\n" in rel or "\r" in rel or rel.startswith("<") or rel.startswith("{"):
+        return None
+    if not rel.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        return None
+    p = urllib.parse.urlparse(current_url)
+    base_dir = posixpath.dirname(urllib.parse.unquote(p.path))
+    target_path = posixpath.normpath(posixpath.join(base_dir, rel))
+    parts = [seg for seg in p.path.split("/") if seg]
+    repo_root = "/" + "/".join(parts[:3]) if len(parts) >= 3 else "/"
+    if not target_path.startswith(repo_root):
+        return None
+    return f"{p.scheme}://{p.netloc}{urllib.parse.quote(target_path, safe='/')}"
+
+
 def http_get_bytes(
     url: str,
     timeout: float = 18.0,
     retries: int = 2,
     headers: dict[str, str] | None = None,
+    _symlink_hops: int = 0,
 ) -> tuple[bytes, dict[str, str]]:
     """Realiza un GET HTTP/HTTPS con reintentos breves ante fallos transitorios (429/502/503/504)."""
     parsed = urllib.parse.urlparse(url)
@@ -72,6 +101,30 @@ def http_get_bytes(
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = resp.read()
                 resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                ce = (resp_headers.get("content-encoding") or "").strip().lower()
+                if "gzip" in ce:
+                    try:
+                        data = gzip.decompress(data)
+                    except Exception:
+                        pass
+                elif "deflate" in ce:
+                    try:
+                        data = zlib.decompress(data)
+                    except Exception:
+                        try:
+                            data = zlib.decompress(data, -zlib.MAX_WBITS)
+                        except Exception:
+                            pass
+                if _symlink_hops < 2:
+                    sym_url = _resolve_github_raw_symlink(url, data, resp_headers.get("content-type", ""))
+                    if sym_url and sym_url != url:
+                        return http_get_bytes(
+                            sym_url,
+                            timeout=timeout,
+                            retries=retries,
+                            headers=headers,
+                            _symlink_hops=_symlink_hops + 1,
+                        )
                 return data, resp_headers
         except urllib.error.HTTPError as exc:
             last_err = exc
@@ -90,13 +143,28 @@ def http_get_bytes(
     return b"", {}
 
 
-def http_get_text(url: str, timeout: float = 18.0, retries: int = 2) -> str:
-    data, _ = http_get_bytes(url, timeout=timeout, retries=retries)
+def http_get_text(
+    url: str,
+    timeout: float = 18.0,
+    retries: int = 2,
+    headers: dict[str, str] | None = None,
+) -> str:
+    data, _ = http_get_bytes(url, timeout=timeout, retries=retries, headers=headers)
+    if data.startswith(b"\x1f\x8b"):
+        try:
+            data = gzip.decompress(data)
+        except Exception:
+            pass
     return data.decode("utf-8", errors="replace")
 
 
-def http_get_json(url: str, timeout: float = 18.0, retries: int = 2) -> Any:
-    raw = http_get_text(url, timeout=timeout, retries=retries)
+def http_get_json(
+    url: str,
+    timeout: float = 18.0,
+    retries: int = 2,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    raw = http_get_text(url, timeout=timeout, retries=retries, headers=headers)
     return json.loads(raw)
 
 
@@ -211,14 +279,23 @@ def download_media_to_slot(
     try:
         dl_retries = 2
         chosen_ext = ""
-        for attempt in range(dl_retries + 1):
+        cur_url = url
+        symlink_hops = 0
+        for attempt in range(dl_retries + 3):
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method="GET")
+                req = urllib.request.Request(cur_url, headers={"User-Agent": USER_AGENT}, method="GET")
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     content_type = resp.headers.get("Content-Type", "")
                     first_chunk = resp.read(64 * 1024)
                     if not first_chunk:
                         return None, tr("svc.scraper.err_empty_remote_file", "Empty remote file")
+
+                    if symlink_hops < 2 and len(first_chunk) <= 512:
+                        sym_url = _resolve_github_raw_symlink(cur_url, first_chunk, content_type)
+                        if sym_url and sym_url != cur_url:
+                            cur_url = sym_url
+                            symlink_hops += 1
+                            continue
 
                     real_ext = detect_media_extension_from_bytes(
                         first_chunk[:256],

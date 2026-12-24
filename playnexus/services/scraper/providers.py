@@ -2,7 +2,8 @@
 Proveedores online del Scraper de PlayNexus:
   1. ArcadeItaliaProvider  -> ADB (MAME / Arcade completo: video MP4, wheel, flyer, cabinet, marquee, bezel, metadata)
   2. LibretroThumbnailsProvider -> CDN Thumbnails (Gratis, sin API key: Boxart & Wheel/Logos para ~127 consolas)
-  3. ScreenScraperProvider -> API v2 oficial (hashes CRC/MD5/SHA1 + búsqueda: toda la media + sinopsis/metadatos)
+  3. LaunchBoxProvider -> LaunchBox GamesDB en vivo (Gratis, sin API key ni caché: Boxart 3D/2D, Clear Logos, Carts/Discs, Flyers, Marquees, Cabinets, Bezels & Metadata)
+  4. ScreenScraperProvider -> API v2 oficial (hashes CRC/MD5/SHA1 + búsqueda: toda la media + sinopsis/metadatos)
 """
 from __future__ import annotations
 
@@ -41,10 +42,15 @@ from playnexus.services.scraper.systems import (
 
 
 _LIBRETRO_BASE = "https://thumbnails.libretro.com"
+_LIBRETRO_GH_WEB = "https://github.com/libretro-thumbnails"
+_LIBRETRO_GH_RAW = "https://raw.githubusercontent.com/libretro-thumbnails"
 _ADB_BASE = "https://adb.arcadeitalia.net/service_scraper.php"
+_LB_BASE = "https://gamesdb.launchbox-app.com"
+_LB_IMG_BASE = "https://images.launchbox-app.com"
 _SS_BASE = "https://api.screenscraper.fr/api2"
 
 _HREF_PNG_RE = re.compile(r'<a\s+href="([^"?]+\.png)"', re.IGNORECASE)
+_GH_OID_RE = re.compile(r'"currentOid"\s*:\s*"([0-9a-f]{7,64})"', re.IGNORECASE)
 _REGION_TAG_RE = re.compile(r"\(([^)]+)\)")
 _LIBRETRO_SAN_MAP = str.maketrans({c: "_" for c in '&*/:`<>?\\|"'})
 
@@ -190,7 +196,7 @@ class ArcadeItaliaProvider(BaseScraperProvider):
     ) -> dict[str, Any] | None:
         key = f"{ajax_mode}:{game_name.lower()}"
         cached = self.cache.get("adb", key, max_age_sec=86400.0 * 7)
-        if isinstance(cached, dict):
+        if isinstance(cached, dict) and cached.get("ok"):
             return cached.get("item")
 
         if not self._limiter.wait(cancel_check):
@@ -209,9 +215,11 @@ class ArcadeItaliaProvider(BaseScraperProvider):
         except Exception:
             return None
 
-        results = payload.get("result") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict) or "result" not in payload:
+            return None
+        results = payload.get("result")
         item = results[0] if isinstance(results, list) and results else None
-        self.cache.set("adb", key, {"item": item})
+        self.cache.set("adb", key, {"ok": True, "item": item})
         return item if isinstance(item, dict) else None
 
     def find_candidates(
@@ -360,9 +368,70 @@ class LibretroThumbnailsProvider(BaseScraperProvider):
         self._limiter = ProviderRateLimiter(0.10)
         self._index_lock = threading.Lock()
         self._dir_indices: dict[tuple[str, str], dict[str, Any]] = {}
+        self._cdn_alive: bool | None = None
 
     def is_available(self, system: ScraperSystem, config: ScraperConfig) -> bool:
         return bool(system.libretro_dir)
+
+    @staticmethod
+    def _build_index_dict(files_list: list[str], base_url: str) -> dict[str, Any]:
+        exact_map: dict[str, str] = {}
+        buckets: dict[str, list[str]] = {}
+        for fname in files_list:
+            stem_only = fname[:-4] if fname.lower().endswith(".png") else fname
+            exact_map[stem_only.lower()] = fname
+            norm = normalize_match_key(stem_only)
+            if norm:
+                buckets.setdefault(norm, []).append(fname)
+        return {"files": files_list, "exact": exact_map, "buckets": buckets, "base_url": base_url}
+
+    def _fetch_github_categories(
+        self,
+        libretro_dir: str,
+        config: ScraperConfig,
+        cancel_check: Callable[[], bool] | None,
+    ) -> dict[str, tuple[list[str], str]]:
+        repo_name = libretro_dir.replace(" ", "_")
+        repo_q = urllib.parse.quote(repo_name)
+        repo_url = f"{_LIBRETRO_GH_WEB}/{repo_q}"
+        try:
+            html_text = http_get_text(repo_url, timeout=max(15.0, config.timeout_sec), retries=1)
+        except Exception:
+            return {}
+        m_oid = _GH_OID_RE.search(html_text or "")
+        if not m_oid:
+            return {}
+        if cancel_check and cancel_check():
+            return {}
+        tree_url = f"{_LIBRETRO_GH_WEB}/{repo_q}/tree-list/{m_oid.group(1)}?recursive=1"
+        try:
+            raw = http_get_text(
+                tree_url,
+                timeout=max(20.0, config.timeout_sec),
+                retries=1,
+                headers={"Accept": "application/json"},
+            )
+            data = json.loads(raw)
+        except Exception:
+            return {}
+        paths = data.get("paths") if isinstance(data, dict) else None
+        if not isinstance(paths, list):
+            return {}
+
+        grouped: dict[str, list[str]] = {cat: [] for cat in self._CATEGORY_BY_SLOT.values()}
+        for p in paths:
+            if not isinstance(p, str) or "/" not in p:
+                continue
+            cat, rest = p.split("/", 1)
+            if cat in grouped and rest.lower().endswith(".png") and "/" not in rest:
+                grouped[cat].append(rest)
+
+        out: dict[str, tuple[list[str], str]] = {}
+        for cat, files in grouped.items():
+            if files:
+                base_url = f"{_LIBRETRO_GH_RAW}/{repo_q}/master/{cat}"
+                out[cat] = (files, base_url)
+        return out
 
     def _get_directory_index(
         self,
@@ -377,41 +446,53 @@ class LibretroThumbnailsProvider(BaseScraperProvider):
             if existing is not None:
                 return existing
 
-        files_list = self.cache.get("libretro_dir", cache_key, max_age_sec=86400.0 * 7)
-        if not isinstance(files_list, list):
+        default_cdn_base = f"{_LIBRETRO_BASE}/{urllib.parse.quote(libretro_dir)}/{category}"
+        cached = self.cache.get("libretro_dir", cache_key, max_age_sec=86400.0 * 7)
+        files_list: list[str] | None = None
+        base_url = default_cdn_base
+        if isinstance(cached, dict):
+            c_files = cached.get("files")
+            c_base = str(cached.get("base_url") or "").strip()
+            if isinstance(c_files, list) and c_files and c_base:
+                files_list = c_files
+                base_url = c_base
+
+        if not files_list:
             if cancel_check and cancel_check():
-                return {"files": [], "exact": {}, "buckets": {}}
+                return {"files": [], "exact": {}, "buckets": {}, "base_url": default_cdn_base}
             self._limiter.wait(cancel_check)
-            url = f"{_LIBRETRO_BASE}/{urllib.parse.quote(libretro_dir)}/{category}/"
-            try:
-                html_text = http_get_text(url, timeout=max(20.0, config.timeout_sec), retries=1)
-                parsed: list[str] = []
-                for raw_href in _HREF_PNG_RE.findall(html_text):
-                    decoded = html_lib.unescape(urllib.parse.unquote(raw_href))
-                    fname = decoded.split("/")[-1].strip()
-                    if fname and fname.lower().endswith(".png"):
-                        parsed.append(fname)
-                files_list = parsed
-                self.cache.set("libretro_dir", cache_key, files_list)
-            except urllib.error.HTTPError as exc:
-                if exc.code == 404:
-                    files_list = []
-                    self.cache.set("libretro_dir", cache_key, files_list)
+
+            if self._cdn_alive is not False:
+                try:
+                    html_text = http_get_text(f"{default_cdn_base}/", timeout=max(15.0, config.timeout_sec), retries=0)
+                    parsed: list[str] = []
+                    for raw_href in _HREF_PNG_RE.findall(html_text):
+                        decoded = html_lib.unescape(urllib.parse.unquote(raw_href))
+                        fname = decoded.split("/")[-1].strip()
+                        if fname and fname.lower().endswith(".png"):
+                            parsed.append(fname)
+                    if parsed:
+                        self._cdn_alive = True
+                        files_list = parsed
+                        base_url = default_cdn_base
+                        self.cache.set("libretro_dir", cache_key, {"base_url": base_url, "files": files_list})
+                except Exception:
+                    self._cdn_alive = False
+
+            if not files_list:
+                self._cdn_alive = False
+                gh_cats = self._fetch_github_categories(libretro_dir, config, cancel_check)
+                for cat_k, (cat_files, cat_base) in gh_cats.items():
+                    self.cache.set("libretro_dir", f"{libretro_dir}/{cat_k}", {"base_url": cat_base, "files": cat_files})
+                    cat_idx = self._build_index_dict(cat_files, cat_base)
+                    with self._index_lock:
+                        self._dir_indices[(libretro_dir, cat_k)] = cat_idx
+                if category in gh_cats:
+                    files_list, base_url = gh_cats[category]
                 else:
-                    return {"files": [], "exact": {}, "buckets": {}}
-            except Exception:
-                return {"files": [], "exact": {}, "buckets": {}}
+                    files_list = []
 
-        exact_map: dict[str, str] = {}
-        buckets: dict[str, list[str]] = {}
-        for fname in files_list:
-            stem_only = fname[:-4] if fname.lower().endswith(".png") else fname
-            exact_map[stem_only.lower()] = fname
-            norm = normalize_match_key(stem_only)
-            if norm:
-                buckets.setdefault(norm, []).append(fname)
-
-        index_obj = {"files": files_list, "exact": exact_map, "buckets": buckets}
+        index_obj = self._build_index_dict(files_list, base_url)
         with self._index_lock:
             self._dir_indices[(libretro_dir, category)] = index_obj
         return index_obj
@@ -513,10 +594,8 @@ class LibretroThumbnailsProvider(BaseScraperProvider):
             for fname, score in matches:
                 base_stem = fname[:-4] if fname.lower().endswith(".png") else fname
                 group_key = base_stem.lower()
-                url = (
-                    f"{_LIBRETRO_BASE}/{urllib.parse.quote(system.libretro_dir)}/"
-                    f"{category}/{urllib.parse.quote(fname)}"
-                )
+                base_dir_url = str(idx_obj.get("base_url") or f"{_LIBRETRO_BASE}/{urllib.parse.quote(system.libretro_dir)}/{category}").rstrip("/")
+                url = f"{base_dir_url}/{urllib.parse.quote(fname)}"
                 asset = ScraperMediaAsset(
                     slot_key=slot_key,
                     url=url,
@@ -1162,3 +1241,423 @@ class ScreenScraperProvider(BaseScraperProvider):
 
         results.sort(key=lambda c: (-round(c.match_score, 4), -len(c.assets), c.title.lower()))
         return results[:max_results]
+
+
+# =====================================================================
+# 4. LAUNCHBOX GAMESDB (gamesdb.launchbox-app.com) — EN VIVO, SIN CACHÉ
+# =====================================================================
+_LB_CARD_RE = re.compile(
+    r'<a\s+class="list-item[^"]*"\s+href="(/games/details/(\d+)-[^"]+)"[^>]*>(.*?)</a>',
+    re.IGNORECASE | re.DOTALL,
+)
+_LB_TITLE_RE = re.compile(
+    r'<div[^>]*class="cardTitle"[^>]*>\s*<h3[^>]*>(.*?)</h3>(?:\s*<p[^>]*>(.*?)</p>)?',
+    re.IGNORECASE | re.DOTALL,
+)
+_LB_RELEASE_RE = re.compile(
+    r'<div[^>]*class="releaseDate"[^>]*>.*?<h5[^>]*>(.*?)</h5>',
+    re.IGNORECASE | re.DOTALL,
+)
+_LB_NUXT_RE = re.compile(
+    r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>',
+    re.IGNORECASE | re.DOTALL,
+)
+_LB_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+
+_LB_REGION_MAP: dict[str, str] = {
+    "north america": "us",
+    "united states": "us",
+    "usa": "us",
+    "world": "wor",
+    "europe": "eu",
+    "united kingdom": "uk",
+    "spain": "es",
+    "japan": "jp",
+    "france": "fr",
+    "germany": "de",
+    "italy": "it",
+    "brazil": "br",
+    "korea": "kr",
+    "australia": "au",
+    "canada": "ca",
+    "asia": "asi",
+}
+
+_LB_SLOT_TYPE_PRIORITY: dict[str, tuple[str, ...]] = {
+    "boxart": ("box - 3d", "box - front", "box - front - reconstructed", "fanart - box - front"),
+    "wheel": ("clear logo",),
+    "cartart": ("cart - 3d", "cart - front"),
+    "discart": ("disc", "cart - 3d", "cart - front"),
+    "flyer": ("advertisement flyer - front", "advertisement flyer - back"),
+    "cabinet": ("arcade - cabinet", "arcade - controls information"),
+    "marquee": ("arcade - marquee", "banner"),
+    "bezel": ("arcade - bezel", "fanart - background"),
+}
+_LB_TYPE_TO_SLOTS: dict[str, list[str]] = {}
+for _lb_slot, _lb_types in _LB_SLOT_TYPE_PRIORITY.items():
+    for _lb_t in _lb_types:
+        _LB_TYPE_TO_SLOTS.setdefault(_lb_t, []).append(_lb_slot)
+
+
+def _map_launchbox_region(region_name: str | None) -> str:
+    raw = str(region_name or "").strip().lower()
+    if not raw:
+        return "wor"
+    if raw in _LB_REGION_MAP:
+        return _LB_REGION_MAP[raw]
+    for k, code in _LB_REGION_MAP.items():
+        if k in raw:
+            return code
+    return "wor"
+
+
+def _unpack_launchbox_nuxt(html_text: str) -> dict[str, Any] | None:
+    """Decodifica el payload `__NUXT_DATA__` de una página `/games/details/...`."""
+    m = _LB_NUXT_RE.search(html_text or "")
+    if not m:
+        return None
+    try:
+        arr = json.loads(m.group(1))
+    except Exception:
+        return None
+    if not isinstance(arr, list) or not arr:
+        return None
+
+    def _deref(idx: int, seen: set[int]) -> Any:
+        if idx in seen or idx < 0 or idx >= len(arr):
+            return None
+        seen.add(idx)
+        res = _unpack(arr[idx], seen)
+        seen.remove(idx)
+        return res
+
+    def _unpack(val: Any, seen: set[int]) -> Any:
+        if isinstance(val, list):
+            if len(val) >= 2 and isinstance(val[0], str) and val[0] in (
+                "ShallowReactive",
+                "Reactive",
+                "Ref",
+                "GameDetailsEntity",
+            ):
+                return _deref(val[1], seen) if isinstance(val[1], int) else None
+            if len(val) >= 1 and isinstance(val[0], str) and val[0] in ("EmptyRef", "null"):
+                return None
+            return [_deref(x, seen) if isinstance(x, int) else _unpack(x, seen) for x in val]
+        if isinstance(val, dict):
+            return {
+                k: (_deref(v, seen) if isinstance(v, int) else _unpack(v, seen))
+                for k, v in val.items()
+            }
+        return val
+
+    root = _deref(0, set())
+    if not isinstance(root, dict):
+        return None
+    data = root.get("data")
+    if not isinstance(data, dict):
+        return None
+    for k, v in data.items():
+        if str(k).startswith("game/details/") and isinstance(v, dict) and v.get("name"):
+            return v
+    return None
+
+
+def _extract_launchbox_cards(html_text: str) -> list[tuple[str, str, str, str, str]]:
+    """Extrae `(href, game_id, title, platform, year)` de `/games/results/...`."""
+    cards: list[tuple[str, str, str, str, str]] = []
+    seen_ids: set[str] = set()
+    for m in _LB_CARD_RE.finditer(html_text or ""):
+        href, gid, body = m.group(1), m.group(2), m.group(3)
+        if gid in seen_ids:
+            continue
+        tm = _LB_TITLE_RE.search(body)
+        if not tm:
+            continue
+        title = html_lib.unescape(_LB_TAG_STRIP_RE.sub("", tm.group(1) or "")).strip()
+        platform = html_lib.unescape(_LB_TAG_STRIP_RE.sub("", tm.group(2) or "")).strip()
+        if not title:
+            continue
+        rm = _LB_RELEASE_RE.search(body)
+        yr_m = re.search(r"\b(19\d\d|20\d\d)\b", rm.group(1) if rm else "")
+        year = yr_m.group(1) if yr_m else ""
+        seen_ids.add(gid)
+        cards.append((href, gid, title, platform, year))
+    return cards
+
+
+class LaunchBoxProvider(BaseScraperProvider):
+    """
+    Proveedor online en vivo contra LaunchBox Games Database (gamesdb.launchbox-app.com),
+    sin API key ni descarga de catálogo/caché local.
+    """
+
+    provider_id = "launchbox"
+    provider_label = "LaunchBox GamesDB"
+
+    def __init__(self, cache: ScraperCache | None = None):
+        self.cache = cache
+        self._limiter = ProviderRateLimiter(0.18)
+
+    def is_available(self, system: ScraperSystem, config: ScraperConfig) -> bool:
+        return bool(getattr(system, "launchbox_platforms", ()))
+
+    @staticmethod
+    def _score_title(
+        title: str,
+        alt_names: list[str],
+        norm_variants: list[str],
+        platform_name: str,
+        expected_platforms: tuple[str, ...],
+    ) -> float:
+        cand_norms: list[str] = []
+        for raw_t in [title, *alt_names]:
+            nk = normalize_match_key(raw_t)
+            if nk and nk not in cand_norms:
+                cand_norms.append(nk)
+        if not cand_norms or not norm_variants:
+            return 0.0
+
+        best = 0.0
+        for nv in norm_variants:
+            for cn in cand_norms:
+                if nv == cn:
+                    best = max(best, 0.98)
+                elif cn.startswith(nv) or nv.startswith(cn):
+                    ratio = SequenceMatcher(None, nv, cn).ratio()
+                    best = max(best, max(0.84, ratio))
+                else:
+                    best = max(best, SequenceMatcher(None, nv, cn).ratio() * 0.94)
+
+        if expected_platforms and platform_name:
+            low_p = platform_name.strip().lower()
+            if low_p == expected_platforms[0].strip().lower():
+                best += 0.02
+            elif low_p in {p.strip().lower() for p in expected_platforms}:
+                best += 0.01
+        return min(1.0, best)
+
+    def _build_assets(
+        self,
+        images: list[dict[str, Any]],
+        config: ScraperConfig,
+        rom_regions: list[str],
+        target_slots: tuple[str, ...] | None,
+    ) -> tuple[dict[str, ScraperMediaAsset], dict[str, list[ScraperMediaAsset]]]:
+        reg_order: list[str] = []
+        for r in [*rom_regions, *config.region_priority]:
+            rl = str(r or "").strip().lower()
+            if rl and rl not in reg_order:
+                reg_order.append(rl)
+
+        wanted_slots = set(target_slots) if target_slots else None
+        if wanted_slots is not None and "bezel_hud" in wanted_slots:
+            wanted_slots.add("bezel")
+
+        candidates_by_slot: dict[str, list[tuple[tuple[int, int, int], ScraperMediaAsset]]] = {}
+        seen_urls_by_slot: dict[str, set[str]] = {}
+
+        for im in images:
+            if not isinstance(im, dict):
+                continue
+            raw_type = str(im.get("imageTypeName") or "").strip().lower()
+            if raw_type not in _LB_TYPE_TO_SLOTS:
+                continue
+            fname = str(im.get("fullGameImageFileName") or im.get("imageFileName") or "").strip().lstrip("/")
+            if not fname:
+                continue
+            url = f"{_LB_IMG_BASE}/{urllib.parse.quote(fname, safe='/')}"
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+                ext = ".jpg" if raw_type.startswith("box") else ".png"
+            reg_code = _map_launchbox_region(im.get("regionName"))
+            reg_rank = reg_order.index(reg_code) if reg_code in reg_order else len(reg_order) + 5
+
+            for slot_k in _LB_TYPE_TO_SLOTS[raw_type]:
+                if wanted_slots is not None and slot_k not in wanted_slots:
+                    continue
+                slot_seen = seen_urls_by_slot.setdefault(slot_k, set())
+                if url in slot_seen:
+                    continue
+                slot_seen.add(url)
+                prio_tuple = _LB_SLOT_TYPE_PRIORITY[slot_k]
+                t_rank = prio_tuple.index(raw_type) if raw_type in prio_tuple else 99
+                asset = ScraperMediaAsset(
+                    slot_key=slot_k,
+                    url=url,
+                    ext_hint=".jpg" if ext == ".jpeg" else ext,
+                    region=reg_code,
+                    media_kind="image",
+                    source_type=raw_type,
+                    provider_id=self.provider_id,
+                )
+                candidates_by_slot.setdefault(slot_k, []).append(((t_rank, reg_rank, len(slot_seen)), asset))
+
+        assets: dict[str, ScraperMediaAsset] = {}
+        variants: dict[str, list[ScraperMediaAsset]] = {}
+        for slot_k, ranked_items in candidates_by_slot.items():
+            ranked_items.sort(key=lambda pair: pair[0])
+            ordered = [pair[1] for pair in ranked_items[:20]]
+            if ordered:
+                assets[slot_k] = ordered[0]
+                variants[slot_k] = ordered
+        return assets, variants
+
+    def find_candidates(
+        self,
+        query: str,
+        stem: str,
+        rom_path: str,
+        system: ScraperSystem,
+        config: ScraperConfig,
+        target_slots: tuple[str, ...] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        max_results: int = 8,
+    ) -> list[ScraperCandidate]:
+        if not self.is_available(system, config):
+            return []
+
+        expected_platforms = tuple(system.launchbox_platforms or ())
+        expected_low = {p.strip().lower() for p in expected_platforms}
+        rom_regions = _infer_rom_regions(stem, rom_path)
+        query_variants = build_search_query_variants(query or stem, stem)
+        if not query_variants:
+            return []
+
+        norm_variants: list[str] = []
+        for qv in query_variants:
+            nk = normalize_match_key(qv)
+            if nk and nk not in norm_variants:
+                norm_variants.append(nk)
+
+        # 1. Búsqueda directa por plataforma en /games/results/<query>?platform=<plat>
+        scored_cards: dict[str, tuple[float, str, str, str, str]] = {}
+        for plat in expected_platforms:
+            if cancel_check and cancel_check():
+                return []
+            for q_var in query_variants:
+                if cancel_check and cancel_check():
+                    return []
+                if not self._limiter.wait(cancel_check):
+                    return []
+                search_url = (
+                    f"{_LB_BASE}/games/results/{urllib.parse.quote(q_var)}"
+                    f"?platform={urllib.parse.quote(plat)}"
+                )
+                try:
+                    html_text = http_get_text(search_url, timeout=config.timeout_sec, retries=1)
+                except Exception:
+                    continue
+
+                cards = _extract_launchbox_cards(html_text)
+                for href, gid, card_title, card_plat, card_yr in cards:
+                    if expected_low and card_plat and card_plat.strip().lower() not in expected_low:
+                        continue
+                    sc = self._score_title(card_title, [], norm_variants, card_plat, expected_platforms)
+                    if sc < 0.45:
+                        continue
+                    prev = scored_cards.get(gid)
+                    if prev is None or sc > prev[0]:
+                        scored_cards[gid] = (sc, href, card_title, card_plat, card_yr)
+
+                if any(v[0] >= 0.94 for v in scored_cards.values()):
+                    break
+            if any(v[0] >= 0.94 for v in scored_cards.values()):
+                break
+
+        if not scored_cards:
+            return []
+
+        top_entries = sorted(
+            scored_cards.items(),
+            key=lambda kv: (-round(kv[1][0], 4), kv[1][2].lower()),
+        )[: max(1, int(max_results))]
+
+        # En modo lote (max_results <= 3), si el mejor ya es match sólido, evitar fetches extra innecesarios
+        if max_results <= 3 and len(top_entries) > 1 and top_entries[0][1][0] >= 0.96:
+            top_entries = top_entries[:2]
+
+        candidates: list[ScraperCandidate] = []
+        for gid, (card_score, href, card_title, card_plat, card_yr) in top_entries:
+            if cancel_check and cancel_check():
+                break
+            if not self._limiter.wait(cancel_check):
+                break
+            det_url = f"{_LB_BASE}{href}"
+            try:
+                det_html = http_get_text(det_url, timeout=config.timeout_sec, retries=1)
+            except Exception:
+                continue
+
+            gd = _unpack_launchbox_nuxt(det_html)
+            if not isinstance(gd, dict):
+                continue
+
+            title = str(gd.get("name") or card_title).strip() or card_title
+            alt_names = [
+                str(a.get("name") or a.get("alternateName") or "").strip()
+                for a in (gd.get("gameAlternateNames") or [])
+                if isinstance(a, dict)
+            ]
+            alt_names = [a for a in alt_names if a]
+            plat_obj = gd.get("platform")
+            plat_name = str(plat_obj.get("name") if isinstance(plat_obj, dict) else (card_plat or "")).strip()
+            final_score = max(
+                card_score,
+                self._score_title(title, alt_names, norm_variants, plat_name, expected_platforms),
+            )
+
+            raw_imgs = gd.get("gameImages") if isinstance(gd.get("gameImages"), list) else []
+            assets, asset_variants = self._build_assets(raw_imgs, config, rom_regions, target_slots)
+
+            year = card_yr
+            rel_str = str(gd.get("releaseDate") or gd.get("releaseYear") or "").strip()
+            yr_m = re.search(r"\b(19\d\d|20\d\d)\b", rel_str)
+            if yr_m:
+                year = yr_m.group(1)
+
+            devs = [str(d.get("name") or "").strip() for d in (gd.get("gameDevelopers") or []) if isinstance(d, dict)]
+            pubs = [str(p.get("name") or "").strip() for p in (gd.get("gamePublishers") or []) if isinstance(p, dict)]
+            devs = [d for d in devs if d]
+            pubs = [p for p in pubs if p]
+            manufacturer = " / ".join(devs or pubs)
+
+            genres = [str(g.get("name") or "").strip() for g in (gd.get("gameGenres") or []) if isinstance(g, dict)]
+            genre_str = ", ".join(g for g in genres if g)
+
+            players_val = gd.get("maxPlayers")
+            players_str = str(players_val).strip() if players_val not in (None, "", 0, "0") else ""
+
+            rating_val = gd.get("communityRating")
+            rating_str = ""
+            if rating_val not in (None, "", 0, "0"):
+                try:
+                    rating_str = f"{round(float(rating_val) * 20.0):.0f}/100"
+                except (TypeError, ValueError):
+                    pass
+
+            overview = html_lib.unescape(str(gd.get("overview") or "")).strip()
+            if len(overview) > 1200:
+                overview = overview[:1197].rstrip() + "..."
+
+            candidates.append(
+                ScraperCandidate(
+                    provider_id=self.provider_id,
+                    provider_label=self.provider_label,
+                    game_id=str(gd.get("gameKey") or gid),
+                    title=title,
+                    system_id=system.key,
+                    year=year,
+                    manufacturer=manufacturer,
+                    genre=genre_str,
+                    players=players_str,
+                    rating=rating_str,
+                    notes=overview,
+                    match_score=final_score,
+                    matched_name=title,
+                    assets=assets,
+                    asset_variants=asset_variants,
+                )
+            )
+
+        candidates.sort(key=lambda c: (-round(c.match_score, 4), -len(c.assets), c.title.lower()))
+        return candidates[:max_results]

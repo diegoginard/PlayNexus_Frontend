@@ -218,7 +218,8 @@ class ScraperSettingsDialog(QDialog):
         form.setSpacing(7)
 
         self.provider_combo = QComboBox()
-        self.provider_combo.addItem(tr("scraper_dlg.prov_auto", "Automatic (ArcadeDB / ScreenScraper / Libretro)"), "auto")
+        self.provider_combo.addItem(tr("scraper_dlg.prov_auto", "Automatic (ArcadeDB / ScreenScraper / LaunchBox / Libretro)"), "auto")
+        self.provider_combo.addItem(tr("scraper_dlg.prov_launchbox", "LaunchBox GamesDB (Free, no key — Full Media & Metadata)"), "launchbox")
         self.provider_combo.addItem(tr("scraper_dlg.prov_libretro", "Libretro Thumbnails (Free, no key — Boxart & Wheel)"), "libretro")
         self.provider_combo.addItem(tr("scraper_dlg.prov_arcadedb", "Arcade Database / ADB (Free — MAME / Arcade + Video)"), "arcadedb")
         self.provider_combo.addItem(tr("scraper_dlg.prov_screenscraper", "ScreenScraper API v2 (Full Media + Metadata)"), "screenscraper")
@@ -743,7 +744,10 @@ class BatchScrapeDialog(QDialog):
         prov_row = QHBoxLayout()
         self.provider_combo = QComboBox()
         self.provider_combo.addItem(
-            tr("scraper_dlg.batch_prov_auto", "Automatic (ArcadeDB + ScreenScraper + Libretro)"), "auto"
+            tr("scraper_dlg.batch_prov_auto", "Automatic (ArcadeDB + ScreenScraper + LaunchBox + Libretro)"), "auto"
+        )
+        self.provider_combo.addItem(
+            tr("scraper_dlg.prov_launchbox", "LaunchBox GamesDB (Free, no key — Full Media & Metadata)"), "launchbox"
         )
         self.provider_combo.addItem(
             tr("scraper_dlg.prov_libretro", "Libretro Thumbnails (Free, no key — Boxart & Wheel)"), "libretro"
@@ -936,12 +940,20 @@ class BatchScrapeDialog(QDialog):
             ss_state = (
                 tr("scraper_dlg.ss_state_active", "active")
                 if self.config.has_screenscraper_credentials
-                else tr("scraper_dlg.ss_state_inactive", "not signed in (will use ADB + Libretro)")
+                else tr("scraper_dlg.ss_state_inactive", "not signed in (will use ADB + LaunchBox + Libretro)")
             )
             self.provider_hint_lbl.setText(
                 tr("scraper_dlg.hint_auto_mode", "Automatic mode — ScreenScraper: {state}.", state=ss_state)
             )
             self.provider_hint_lbl.setStyleSheet("color: #93c5fd; font-size: 8.5pt;")
+        elif mode == "launchbox":
+            self.provider_hint_lbl.setText(
+                tr(
+                    "scraper_dlg.hint_launchbox",
+                    "LaunchBox GamesDB queries live online artwork (Boxart, Clear Logos, Carts/Discs, Flyers, Cabinets, Marquees) & metadata without keys or cache.",
+                )
+            )
+            self.provider_hint_lbl.setStyleSheet("color: #86efac; font-size: 8.5pt;")
         elif mode == "libretro":
             self.provider_hint_lbl.setText(
                 tr(
@@ -1288,6 +1300,7 @@ class SingleRomScrapeDialog(QDialog):
 
         self.provider_combo = QComboBox()
         self.provider_combo.addItem(tr("scraper_dlg.single_prov_all", "All (Auto)"), "auto")
+        self.provider_combo.addItem("LaunchBox GamesDB", "launchbox")
         self.provider_combo.addItem("Libretro", "libretro")
         self.provider_combo.addItem("ArcadeDB", "arcadedb")
         self.provider_combo.addItem("ScreenScraper", "screenscraper")

@@ -23,6 +23,7 @@ from playnexus.services.scraper.models import (
 from playnexus.services.scraper.providers import (
     ArcadeItaliaProvider,
     BaseScraperProvider,
+    LaunchBoxProvider,
     LibretroThumbnailsProvider,
     ScreenScraperAuthError,
     ScreenScraperProvider,
@@ -45,6 +46,7 @@ class CompositeScraperEngine:
         self.cache = ScraperCache(root_dir=root_dir or APP_DIR, enabled=config.cache_enabled)
         self.providers: dict[str, BaseScraperProvider] = {
             "arcadedb": ArcadeItaliaProvider(self.cache),
+            "launchbox": LaunchBoxProvider(None),
             "libretro": LibretroThumbnailsProvider(self.cache),
             "screenscraper": ScreenScraperProvider(self.cache),
         }
@@ -60,6 +62,7 @@ class CompositeScraperEngine:
             order.append("arcadedb")
         if self.config.has_screenscraper_credentials:
             order.append("screenscraper")
+        order.append("launchbox")
         order.append("libretro")
         return [self.providers[pid] for pid in order if self.providers[pid].is_available(system, self.config)]
 

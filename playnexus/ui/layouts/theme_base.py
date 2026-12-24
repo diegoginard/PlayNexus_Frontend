@@ -996,6 +996,9 @@ class CommonThemeLayout(BaseLayout):
         self.update()
 
     def _on_pointer_tick(self):
+        if self.WHEEL_FADEOUT_DELAY_MS and self._wheel_alpha <= 2.0:
+            self._pointer_current_x_ratio = self._pointer_rest_x_ratio
+            return
         self._pointer_anim_tick += 1
         diff = self._pointer_rest_x_ratio - self._pointer_current_x_ratio
         if abs(diff) > 0.0005:

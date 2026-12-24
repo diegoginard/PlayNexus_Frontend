@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QLabel,
     QMessageBox, QStackedWidget, QGraphicsOpacityEffect
 )
-from playnexus.db import Database
+from playnexus.db import Database, normalize_video_driver
 from playnexus.i18n import tr
 from playnexus.services.library import enrich_game_dict
 from playnexus.services.launcher import launch_game
@@ -292,7 +292,9 @@ class PlayerWindow(QMainWindow):
         else:
             color = "#ff4444"
 
-        driver = os.environ.get("QT_RHI_BACKEND", "").upper() or self.db.get_setting("video_driver", "D3D11").upper()
+        driver = normalize_video_driver(
+            os.environ.get("QT_RHI_BACKEND", "") or self.db.get_setting("video_driver", "d3d11")
+        ).upper()
         if not driver:
             driver = "GPU"
 
@@ -1852,11 +1854,11 @@ def run_player():
     import os
     from PySide6.QtCore import QTimer
     try:
-        from playnexus.db import Database
+        from playnexus.db import Database, normalize_video_driver
         from playnexus.i18n import init_i18n
         db = Database()
         init_i18n(db)
-        driver = db.get_setting("video_driver", "d3d11")
+        driver = normalize_video_driver(db.get_setting("video_driver", "d3d11"))
         if driver:
             os.environ["QSG_RHI_BACKEND"] = driver
             os.environ["QT_RHI_BACKEND"] = driver

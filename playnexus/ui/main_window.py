@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QGroupBox, QMenu, QToolBar, QStackedWidget,
     QFrame, QTabWidget, QCheckBox, QScrollArea, QSizePolicy
 )
-from playnexus.db import Database, format_play_time
+from playnexus.db import Database, format_play_time, normalize_video_driver
 from playnexus.i18n import init_i18n, tr
 from playnexus.services.library import (
     add_game, parse_extensions_list,
@@ -2865,7 +2865,7 @@ def run():
     try:
         db = Database()
         init_i18n(db)
-        driver = db.get_setting("video_driver", "d3d11")
+        driver = normalize_video_driver(db.get_setting("video_driver", "d3d11"))
         if driver:
             os.environ["QSG_RHI_BACKEND"] = driver
             os.environ["QT_RHI_BACKEND"] = driver

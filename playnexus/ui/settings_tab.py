@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QDialog, QMessageBox, QFrame, QScrollArea,
     QListWidget, QListWidgetItem, QStackedWidget
 )
+from playnexus.db import normalize_video_driver
 from playnexus.i18n import (
     discover_languages,
     get_lang_dir,
@@ -76,7 +77,6 @@ def _get_graphics_engines() -> list[tuple[str, str]]:
         (tr("settings.video.engine_d3d11", "DirectX 11 (Direct3D 11 - Recommended on Windows)"), "d3d11"),
         ("DirectX 12 (Direct3D 12)", "d3d12"),
         (tr("settings.video.engine_opengl", "OpenGL (Cross-platform standard)"), "opengl"),
-        (tr("settings.video.engine_vulkan", "Vulkan (High performance)"), "vulkan"),
     ]
 
 
@@ -728,7 +728,7 @@ class SystemSettingsWidget(QWidget):
         lbl_driver_hint = QLabel(
             tr(
                 "settings.video.driver_hint",
-                "💡 <i>Note: Changes to the graphics engine (DirectX 11, DirectX 12, OpenGL, or Vulkan) will apply the next time you start PlayNexus.</i>"
+                "💡 <i>Note: Changes to the graphics engine (DirectX 11, DirectX 12, or OpenGL) will apply the next time you start PlayNexus.</i>"
             )
         )
         lbl_driver_hint.setStyleSheet("color: #9aa5b8; font-size: 8.5pt;")
@@ -1647,7 +1647,7 @@ class SystemSettingsWidget(QWidget):
         self.spin_custom_h.setValue(custom_h)
         self.custom_res_container.setVisible(self.res_combo.currentData() == "custom")
 
-        driver = self.db.get_setting("video_driver", "d3d11")
+        driver = normalize_video_driver(self.db.get_setting("video_driver", "d3d11"))
         idx_driver = self.driver_combo.findData(driver)
         if idx_driver != -1:
             self.driver_combo.setCurrentIndex(idx_driver)
@@ -1707,7 +1707,7 @@ class SystemSettingsWidget(QWidget):
         self.db.set_setting("video_custom_width", str(self.spin_custom_w.value()))
         self.db.set_setting("video_custom_height", str(self.spin_custom_h.value()))
 
-        driver = self.driver_combo.currentData()
+        driver = normalize_video_driver(self.driver_combo.currentData())
         self.db.set_setting("video_driver", driver)
 
         target_screen = self.screen_combo.currentData()

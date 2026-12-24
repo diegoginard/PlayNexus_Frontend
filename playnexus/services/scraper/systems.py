@@ -16,7 +16,7 @@ _PUNCT_RE = re.compile(r"[^a-z0-9]+")
 
 @dataclass(frozen=True)
 class ScraperSystem:
-    """Definición de plataforma para mapear PlayNexus -> Libretro / ScreenScraper / ArcadeDB."""
+    """Definición de plataforma para mapear PlayNexus -> Libretro / ScreenScraper / ArcadeDB / LaunchBox."""
 
     key: str
     display_name: str
@@ -24,6 +24,7 @@ class ScraperSystem:
     libretro_dir: str
     aliases: tuple[str, ...]
     is_arcade: bool = False
+    launchbox_platforms: tuple[str, ...] = ()
 
 
 SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
@@ -32,8 +33,9 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         display_name="Arcade / MAME",
         screenscraper_id=75,
         libretro_dir="MAME",
-        aliases=("at-the-arcade", "arcade", "mame", "cps1", "cps2", "cps3"),
+        aliases=("at-the-arcade", "arcade", "mame", "cps1", "cps2", "cps3", "namco system", "sony zn", "taito g-net"),
         is_arcade=True,
+        launchbox_platforms=("Arcade",),
     ),
     ScraperSystem(
         key="fbneo",
@@ -42,6 +44,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         libretro_dir="FBNeo - Arcade Games",
         aliases=("fbneo", "finalburn", "fba"),
         is_arcade=True,
+        launchbox_platforms=("Arcade",),
     ),
     ScraperSystem(
         key="neogeo",
@@ -50,6 +53,61 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         libretro_dir="SNK - Neo Geo",
         aliases=("neo geo", "neogeo", "neo-geo"),
         is_arcade=True,
+        launchbox_platforms=("SNK Neo Geo MVS", "SNK Neo Geo AES", "Arcade"),
+    ),
+    ScraperSystem(
+        key="atomiswave",
+        display_name="Sammy Atomiswave",
+        screenscraper_id=75,
+        libretro_dir="MAME",
+        aliases=("atomiswave", "sammy atomiswave"),
+        is_arcade=True,
+        launchbox_platforms=("Sammy Atomiswave", "Arcade"),
+    ),
+    ScraperSystem(
+        key="naomi",
+        display_name="Sega Naomi / Naomi 2",
+        screenscraper_id=75,
+        libretro_dir="MAME",
+        aliases=("sega naomi 2", "sega naomi", "naomi 2", "naomi"),
+        is_arcade=True,
+        launchbox_platforms=("Sega Naomi", "Sega Naomi 2", "Arcade"),
+    ),
+    ScraperSystem(
+        key="hikaru",
+        display_name="Sega Hikaru",
+        screenscraper_id=75,
+        libretro_dir="MAME",
+        aliases=("sega hikaru", "hikaru"),
+        is_arcade=True,
+        launchbox_platforms=("Sega Hikaru", "Arcade"),
+    ),
+    ScraperSystem(
+        key="model1",
+        display_name="Sega Model 1",
+        screenscraper_id=75,
+        libretro_dir="MAME",
+        aliases=("sega model 1", "model 1"),
+        is_arcade=True,
+        launchbox_platforms=("Sega Model 1", "Arcade"),
+    ),
+    ScraperSystem(
+        key="model2",
+        display_name="Sega Model 2",
+        screenscraper_id=75,
+        libretro_dir="MAME",
+        aliases=("sega model 2", "model 2"),
+        is_arcade=True,
+        launchbox_platforms=("Sega Model 2", "Arcade"),
+    ),
+    ScraperSystem(
+        key="model3",
+        display_name="Sega Model 3",
+        screenscraper_id=75,
+        libretro_dir="MAME",
+        aliases=("sega model 3", "model 3"),
+        is_arcade=True,
+        launchbox_platforms=("Sega Model 3", "Arcade"),
     ),
     ScraperSystem(
         key="jaguarcd",
@@ -57,6 +115,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=171,
         libretro_dir="Atari - Jaguar",
         aliases=("atari jaguar cd", "jaguar cd", "jaguarcd"),
+        launchbox_platforms=("Atari Jaguar CD",),
     ),
     ScraperSystem(
         key="jaguar",
@@ -64,6 +123,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=27,
         libretro_dir="Atari - Jaguar",
         aliases=("atari jaguar", "jaguar"),
+        launchbox_platforms=("Atari Jaguar",),
     ),
     ScraperSystem(
         key="pcfx",
@@ -71,6 +131,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=72,
         libretro_dir="NEC - PC-FX",
         aliases=("nec pc-fx", "pc-fx", "pcfx"),
+        launchbox_platforms=("NEC PC-FX",),
     ),
     ScraperSystem(
         key="tgcd",
@@ -78,6 +139,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=114,
         libretro_dir="NEC - PC Engine CD - TurboGrafx-CD",
         aliases=("turbografx-cd", "turbografx cd", "pc engine cd", "pcecd", "pce-cd"),
+        launchbox_platforms=("NEC TurboGrafx-CD",),
     ),
     ScraperSystem(
         key="tg16",
@@ -85,6 +147,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=31,
         libretro_dir="NEC - PC Engine - TurboGrafx 16",
         aliases=("turbografx-16", "turbografx 16", "turbografx", "tg16", "pc engine", "pce"),
+        launchbox_platforms=("NEC TurboGrafx-16",),
     ),
     ScraperSystem(
         key="snes",
@@ -92,6 +155,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=4,
         libretro_dir="Nintendo - Super Nintendo Entertainment System",
         aliases=("super nintendo", "snes", "super famicom", "sfc"),
+        launchbox_platforms=("Super Nintendo Entertainment System",),
     ),
     ScraperSystem(
         key="nes",
@@ -99,6 +163,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=3,
         libretro_dir="Nintendo - Nintendo Entertainment System",
         aliases=("nintendo entertainment system", "nes", "famicom"),
+        launchbox_platforms=("Nintendo Entertainment System",),
     ),
     ScraperSystem(
         key="n64",
@@ -106,6 +171,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=14,
         libretro_dir="Nintendo - Nintendo 64",
         aliases=("nintendo 64", "n64"),
+        launchbox_platforms=("Nintendo 64",),
     ),
     ScraperSystem(
         key="gamecube",
@@ -113,6 +179,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=13,
         libretro_dir="Nintendo - GameCube",
         aliases=("gamecube", "game cube", "ngc", "gc"),
+        launchbox_platforms=("Nintendo GameCube",),
     ),
     ScraperSystem(
         key="wii",
@@ -120,6 +187,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=16,
         libretro_dir="Nintendo - Wii",
         aliases=("nintendo wii", "wii"),
+        launchbox_platforms=("Nintendo Wii",),
     ),
     ScraperSystem(
         key="gba",
@@ -127,6 +195,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=12,
         libretro_dir="Nintendo - Game Boy Advance",
         aliases=("game boy advance", "gameboy advance", "gba"),
+        launchbox_platforms=("Nintendo Game Boy Advance",),
     ),
     ScraperSystem(
         key="gbc",
@@ -134,6 +203,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=10,
         libretro_dir="Nintendo - Game Boy Color",
         aliases=("game boy color", "gameboy color", "gbc"),
+        launchbox_platforms=("Nintendo Game Boy Color",),
     ),
     ScraperSystem(
         key="gb",
@@ -141,6 +211,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=9,
         libretro_dir="Nintendo - Game Boy",
         aliases=("game boy", "gameboy", "dmg"),
+        launchbox_platforms=("Nintendo Game Boy",),
     ),
     ScraperSystem(
         key="nds",
@@ -148,6 +219,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=15,
         libretro_dir="Nintendo - Nintendo DS",
         aliases=("nintendo ds", "nds"),
+        launchbox_platforms=("Nintendo DS",),
     ),
     ScraperSystem(
         key="virtualboy",
@@ -155,6 +227,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=11,
         libretro_dir="Nintendo - Virtual Boy",
         aliases=("virtual boy", "virtualboy", "vboy"),
+        launchbox_platforms=("Nintendo Virtual Boy",),
     ),
     ScraperSystem(
         key="sega32x",
@@ -162,6 +235,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=19,
         libretro_dir="Sega - 32X",
         aliases=("sega 32x", "32x", "megadrive 32x", "mega drive 32x"),
+        launchbox_platforms=("Sega 32X",),
     ),
     ScraperSystem(
         key="segacd",
@@ -169,6 +243,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=20,
         libretro_dir="Sega - Mega-CD - Sega CD",
         aliases=("sega cd", "segacd", "mega-cd", "mega cd", "megacd"),
+        launchbox_platforms=("Sega CD",),
     ),
     ScraperSystem(
         key="genesis",
@@ -176,6 +251,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=1,
         libretro_dir="Sega - Mega Drive - Genesis",
         aliases=("sega genesis", "genesis", "mega drive", "megadrive"),
+        launchbox_platforms=("Sega Genesis",),
     ),
     ScraperSystem(
         key="mastersystem",
@@ -183,6 +259,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=2,
         libretro_dir="Sega - Master System - Mark III",
         aliases=("master system", "mastersystem", "sms"),
+        launchbox_platforms=("Sega Master System",),
     ),
     ScraperSystem(
         key="gamegear",
@@ -190,6 +267,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=21,
         libretro_dir="Sega - Game Gear",
         aliases=("game gear", "gamegear"),
+        launchbox_platforms=("Sega Game Gear",),
     ),
     ScraperSystem(
         key="saturn",
@@ -197,6 +275,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=22,
         libretro_dir="Sega - Saturn",
         aliases=("sega saturn", "saturn"),
+        launchbox_platforms=("Sega Saturn",),
     ),
     ScraperSystem(
         key="dreamcast",
@@ -204,6 +283,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=23,
         libretro_dir="Sega - Dreamcast",
         aliases=("dreamcast", "sega dreamcast"),
+        launchbox_platforms=("Sega Dreamcast",),
     ),
     ScraperSystem(
         key="psp",
@@ -211,6 +291,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=61,
         libretro_dir="Sony - PlayStation Portable",
         aliases=("playstation portable", "sony psp", "psp"),
+        launchbox_platforms=("Sony PSP",),
     ),
     ScraperSystem(
         key="ps2",
@@ -218,6 +299,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=58,
         libretro_dir="Sony - PlayStation 2",
         aliases=("playstation 2", "sony ps2", "ps2", "psx2"),
+        launchbox_platforms=("Sony Playstation 2",),
     ),
     ScraperSystem(
         key="ps1",
@@ -225,6 +307,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=57,
         libretro_dir="Sony - PlayStation",
         aliases=("sony playstation", "playstation", "ps1", "psx"),
+        launchbox_platforms=("Sony Playstation",),
     ),
     ScraperSystem(
         key="atari2600",
@@ -232,6 +315,7 @@ SYSTEM_CATALOG: tuple[ScraperSystem, ...] = (
         screenscraper_id=26,
         libretro_dir="Atari - 2600",
         aliases=("atari 2600", "2600", "vcs"),
+        launchbox_platforms=("Atari 2600",),
     ),
 )
 
