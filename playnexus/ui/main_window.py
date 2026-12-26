@@ -21,7 +21,7 @@ from playnexus.services.library import (
     parse_rom_folders, format_rom_folders, sync_filtered_list_games,
     sync_filtered_lists_for_source, set_combined_list_games,
     add_game_to_combined_list, extract_custom_game_properties,
-    get_game_field_value,
+    get_game_field_value, is_path_inside_folders, import_rom_to_folder,
 )
 from playnexus.services.media import clear_media_cache, is_game_vertical
 from playnexus.services.launcher import launch_game, resolve_emulator
@@ -2220,6 +2220,66 @@ class MainWindow(QMainWindow):
         if not paths:
             return
 
+        rom_folders = [f for f in parse_rom_folders(row.get("roms_path", "")) if f]
+        external_paths = [p for p in paths if rom_folders and not is_path_inside_folders(p, rom_folders)]
+
+        transfer_mode = "link"
+        overwrite_existing = False
+        dest_dir = rom_folders[0] if rom_folders else ""
+
+        if external_paths and dest_dir:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Question)
+            box.setWindowTitle(tr("mw.add_files.import_title", "Import ROMs into list folder"))
+            box.setText(
+                tr(
+                    "mw.add_files.import_msg",
+                    "{count} selected file(s) are outside the list's ROMs folder:\n{folder}\n\n"
+                    "Do you want to copy or move them into that folder?",
+                    count=len(external_paths),
+                    folder=dest_dir,
+                )
+            )
+            btn_copy = box.addButton(tr("mw.add_files.btn_copy", "Copy to ROMs folder"), QMessageBox.AcceptRole)
+            btn_move = box.addButton(tr("mw.add_files.btn_move", "Move to ROMs folder"), QMessageBox.ActionRole)
+            btn_link = box.addButton(tr("mw.add_files.btn_link_only", "Link original path only"), QMessageBox.NoRole)
+            btn_cancel = box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(btn_copy)
+            box.exec()
+
+            clicked = box.clickedButton()
+            if clicked == btn_cancel or clicked is None:
+                return
+            if clicked == btn_copy:
+                transfer_mode = "copy"
+            elif clicked == btn_move:
+                transfer_mode = "move"
+            else:
+                transfer_mode = "link"
+
+            if transfer_mode in ("copy", "move"):
+                collisions = [
+                    Path(p).name
+                    for p in external_paths
+                    if (Path(dest_dir) / Path(p).name).exists()
+                ]
+                if collisions:
+                    ans = QMessageBox.question(
+                        self,
+                        tr("mw.add_files.overwrite_title", "Files Already Exist"),
+                        tr(
+                            "mw.add_files.overwrite_msg",
+                            "There are already {count} file(s) with the same name in:\n{folder}\n\n"
+                            "Do you want to overwrite them? (Choosing 'No' will link the existing files in the destination folder.)",
+                            count=len(collisions),
+                            folder=dest_dir,
+                        ),
+                        QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                    )
+                    if ans == QMessageBox.Cancel:
+                        return
+                    overwrite_existing = (ans == QMessageBox.Yes)
+
         xml_map = {}
         if "xml_path" in row.keys() and row["xml_path"] and Path(row["xml_path"]).is_file():
             try:
@@ -2228,8 +2288,23 @@ class MainWindow(QMainWindow):
                 xml_map = {}
 
         added = 0
+        errors: list[str] = []
         for p in paths:
-            res = add_game(self.db, self.current_list_id, p, xml_map=xml_map)
+            final_path = p
+            if transfer_mode in ("copy", "move") and dest_dir and not is_path_inside_folders(p, rom_folders):
+                try:
+                    final_path = str(
+                        import_rom_to_folder(
+                            p,
+                            dest_dir,
+                            mode=transfer_mode,
+                            overwrite=overwrite_existing,
+                        )
+                    )
+                except Exception as exc:
+                    errors.append(f"{Path(p).name}: {exc}")
+                    continue
+            res = add_game(self.db, self.current_list_id, final_path, xml_map=xml_map)
             if res:
                 added += 1
 
@@ -2238,6 +2313,12 @@ class MainWindow(QMainWindow):
             tr("mw.add_files.done_status", "Files processed. Added to library: {count}", count=added),
             4000,
         )
+        if errors:
+            QMessageBox.warning(
+                self,
+                tr("mw.add_files.transfer_err_title", "Could not copy/move some files"),
+                "\n".join(errors[:10]),
+            )
 
     def edit_selected_game(self):
         if not self.current_game_id:

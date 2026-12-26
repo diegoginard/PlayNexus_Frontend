@@ -1,6 +1,6 @@
 <a id="english"></a>
 
-# PlayNexus v1.12.0 — Emulation Frontend for Windows
+# PlayNexus v1.13.2 — Emulation Frontend for Windows
 
 > **Language:** **English** | [Español](#spanish)
 
@@ -9,6 +9,24 @@
 **PlayNexus** is a fast, modular, and customizable emulation frontend for organizing, browsing, and launching retro and modern video games on Windows 10 and Windows 11. Built with **Python 3.11+**, **PySide6 (Qt)**, an **OpenGL hardware-accelerated GPU rendering pipeline**, and 100% portable **plain-text (`.txt`)** storage.
 
 Its design takes inspiration from classic concepts in **Attract-Mode** and **RocketLauncher**—especially library organization, emulator management, per-system layouts, bezels, and launch automation—implemented through a clean, portable, native Python/Qt architecture.
+
+---
+
+## 🌟 Core Modules & Main Capabilities
+
+At a glance, here is what each pillar of **PlayNexus** is built for:
+
+- **🌀 Full HyperSpin Theme Compatibility (`Layouts/HyperSpin/`)**: Runs uncompressed and `.zip` HyperSpin `Theme.xml` packs natively on the **OpenGL GPU engine** (`artwork1..5`, `<video>`, `<reloadbackgrounds>`, continuous background videos, `<particles>`, and custom Pointers/Videos/Themes folders), including a pure-Python **frame-by-frame `.SWF` timeline & MovieClip decoder** (`SwfAnimationClip`), classic HyperSpin motion/rest curves (`elastic`, `bounce`, `flip`, `grow`, `sweep`, `pulse`, `squeeze`, `hover`, etc.), and live WYSIWYG editing inside Layout Studio.
+- **🎨 Art Studio (`playnexus/ui/art_studio/`)**: Built to **design reusable artwork templates (`.pnart`) and batch-generate custom game media** (box art, wheels, marquees, bezels, flyers, discs). Includes N-vertex 3D perspective zones, disc cutouts, unlimited sticker/overlay layers, dynamic text (`{title}`, `{year}`, `{manufacturer}`), Magic Wand gap detector, layer FX (drop shadow, outer stroke, glow, color/blur filters), magnetic guides, Auto-Trim, and direct multi-zone batch generation from PlayNexus lists or folders.
+- **📐 Layout Studio (`playnexus/ui/layout_studio/`)**: Built to **visually customize themes, build layouts, and test animations in real time without restarting**. Executes the actual `ThemeLayout` class on a `1920x1080` canonical OpenGL canvas with 4-point perspective pinning (`corner_pins`), Z-order/opacity/lock controls, a 60 FPS animation timeline (`0.00s`–`5.00s`), live HyperSpin `Theme.xml` editing & testing, automatic local backups (`Layouts/<Theme>/backups/`), and a multi-resolution **Sandbox** preview (`Windowed` / `Borderless` / `Fullscreen`).
+- **🧰 ROM Manager / ROM Center (`playnexus/ui/rom_manager_tab.py`)**: Built to **audit, clean, organize, scrape, and convert your ROM & artwork library**:
+  - Audits existing vs. missing artwork strictly against each layout's `MEDIA_REQUIREMENTS` (zero guesswork).
+  - Dual image/PDF/seekable video previewer, drag-and-drop asset slotting, per-ROM quick actions (open folder, replace ROM, safe literal deletion of ROM + exclusive media, export/move ROMs + media), CSV audit export, and **Copy/Move/Link** import when adding external ROMs.
+  - **Multi-Source Online Scraper (`1`–`20` parallel threads):** Searches & downloads artwork + metadata from **LaunchBox GamesDB** (live, no API key or bulky local cache), **ArcadeItalia (ADB)**, **Libretro Thumbnails**, and **ScreenScraper API v2** (with multi-region selection and optional extra-slot download).
+  - **Pro Toolkit:** Image Optimizer & Format Converter (`PNG`/`WebP`/`JPEG`), cancelable `ffmpeg` MP4 Video Normalizer, non-destructive **1G1R** duplicate auditor, and **Batch ISO/CUE/GDI → CHD & RVZ Disc Compressor** (`chdman` / `DolphinTool`) with automatic PlayNexus list path updates.
+- **🧬 XML Converter (`playnexus/ui/xml_converter_tab.py`)**: Built to **merge `.xml`, `.dat`, and `.ini` databases into PlayNexus Fast Catalog (`.pncat`) files** for instant metadata matching on huge sets (such as MAME/Arcade). Supports unlimited prioritized sources (`＋`), user-selected output columns (`ALL_KNOWN_COLUMNS`), and live table preview.
+- **🏆 RetroAchievements (`playnexus/services/retroachievements.py`)**: Built to **sync, inspect, and track RetroAchievements across your library** via Web API v1. Computes `rcheevos`-compatible MD5 ROM hashes, supports batch list sync, displays unlocked/pending achievement lists (`RAGameDetailDialog`), tracks live achievements in-game (`RARuntimeSession`) with HUD notifications, and records play counts/time telemetry.
+- **⚡ Frontend Player, Audio, Saves & Overlays**: 100% OpenGL 60+ FPS rendering with zero-copy video, **20 built-in system layouts** + generic views (`Wheel`, `Grid`, `Showcase`, `Banners`, `Details`), hierarchical BGM (`bgm_manager.py`) with auto-ducking & Sound Packs, Save/Savestate Manager with automatic local/cloud `.zip` backups (`save_manager.py`), transparent click-through Win32 Bezel HUD, Loading/Exit screens, 4-mode Arcade Screensaver, in-app PDF manual viewer, multi-language `.txt` packs (`lang/`), and 100% portable plain-text persistence.
 
 ---
 
@@ -57,7 +75,7 @@ Running `python build_executables.py` compiles a fast shared `--onedir` build (e
 
 ---
 
-## ✨ What's New in v1.12.0
+## ✨ What's New in v1.12.x – v1.13.2
 
 - **🌀 100% GPU (OpenGL) HyperSpin Engine, Frame-by-Frame `.SWF` Animations & Live WYSIWYG Studio:** `Layouts/HyperSpin/theme_layout.py` now renders natively on the GPU (`GpuSceneViewport` + zero-copy `GpuVideoSurface` + `_WheelGpuCollector`) with automatic `QPainter` software fallback. Includes a pure-Python multi-frame `.SWF` timeline/MovieClip decoder (`SwfAnimationClip`), `artwork1..5`, `<reloadbackgrounds>` cycling, continuous animated background videos, `<particles>`, full HyperSpin motion curves (`elastic`, `bounce`, `flip`, `grow`, `sweep`, `chase`, `arc`, `pendulum`, etc.), and live WYSIWYG `Theme.xml` editing & 60 FPS animation testing inside **🎨 Layout Studio** without restarting.
 - **🎵 Modern Console Audio (`BgmManager`), Continuous GPU Background Videos & Sound Packs:**
@@ -149,7 +167,7 @@ Running `python build_executables.py` compiles a fast shared `--onedir` build (e
 ### 16. Rom Manager, Strict `MEDIA_REQUIREMENTS` Audit & Online Scraper
 - **Strict declarative media audit:** Audits only the exact media slots declared by each layout's `MEDIA_REQUIREMENTS` (zero predictive folder guessing), automatically resyncing lists and game counts immediately after scanning or editing in the Library tab.
 - **Per-ROM management:** Quick row actions (open folder, replace ROM, safe literal delete of ROM + exclusive media), dual image/PDF/seekable video preview, drag-and-drop media slotting, and CSV export.
-- **Multi-source batch & single-ROM scraper (`1`–`20` parallel threads):** Supports **ArcadeItalia ADB**, **Libretro Thumbnails**, and **ScreenScraper API v2** (with `enc1:` encrypted local credentials, `1`–`20` parallel worker threads, one-click `maxthreads` account detection via `ssuserInfos.php`, and dynamic concurrent semaphore throttling). Matches inner uncompressed ROM CRC32/size inside console `.zip` archives, falls back to clean `romnom`, scores against all localized regional titles (`noms`) and split fan-translated subtitles (`[Ting]`/`[Tesp]`), honors `prefer_hd_video`, and auto-prioritizes the ROM's own region tag (`(J)`, `(U)`, `(E)`, `(S)`).
+- **Multi-source batch & single-ROM scraper (`1`–`20` parallel threads):** Supports **LaunchBox GamesDB** (live queries without keys or local catalog cache), **ArcadeItalia ADB**, **Libretro Thumbnails** (with official GitHub mirror & Git symlink fallback), and **ScreenScraper API v2** (with `enc1:` encrypted local credentials, `1`–`20` parallel worker threads, one-click `maxthreads` account detection via `ssuserInfos.php`, and dynamic concurrent semaphore throttling). Matches inner uncompressed ROM CRC32/size inside console `.zip` archives, falls back to clean `romnom`, scores against all localized regional titles (`noms`) and split fan-translated subtitles (`[Ting]`/`[Tesp]`), honors `prefer_hd_video`, and auto-prioritizes the ROM's own region tag (`(J)`, `(U)`, `(E)`, `(S)`).
 - **Exclusive multi-region & extra-slot selector:** In **Single-ROM Online Search**, preserves every regional and style variant returned by the provider (`US · 3D`, `EU · 3D`, `JP · 2D`, `SP · 3D`, `Wheel HD / Carbon / Steel`, etc.) with an exclusive **1-region-per-media-type** dropdown synced two-way with the live preview, plus dynamic optional extra media (`bezel`, `marquee`, `flyer`, `cabinet`, `manual`) with editable destination subfolder names and auto-mkdir.
 
 ### 17. Pro Toolkit (CHD/RVZ, Video, Images & 1G1R), Save Manager, RetroAchievements & Quick Menu
@@ -207,7 +225,7 @@ PlayNexus_Frontend/
 ├── Layouts/                  # 20 dedicated console, arcade & HyperSpin themes + gtc-common
 └── playnexus/
     ├── __init__.py           # QtMultimedia FFmpeg setup & early i18n initialization
-    ├── __version__.py        # Centralized app version (v1.12.0) & embedded build commit
+    ├── __version__.py        # Centralized app version (v1.13.2) & embedded build commit
     ├── __main__.py           # CLI router (--player or Configurator)
     ├── db.py                 # Portable .txt storage engine & game telemetry
     ├── i18n.py               # Plain-text lang/*.txt loader, fallback & restart helper
@@ -280,7 +298,7 @@ PlayNexus stores all configuration, translations, and library data in human-read
 
 > **Idioma:** [English](#english) | **Español**
 
-# PlayNexus v1.12.0 — Frontend de Emulación para Windows
+# PlayNexus v1.13.2 — Frontend de Emulación para Windows
 
 ![PlayNexus Logo](PlayNexus_Logo.png)
 
@@ -290,7 +308,25 @@ Su desarrollo toma como referencia funcionalidades y conceptos de **Attract-Mode
 
 ---
 
-## ✨ Novedades en v1.12.0
+## 🌟 Módulos y Características Principales
+
+De un vistazo, para qué sirve cada módulo central de **PlayNexus**:
+
+- **🌀 Compatibilidad Total con Themes de HyperSpin (`Layouts/HyperSpin/`)**: Reproduce paquetes de temas HyperSpin (`Theme.xml` en carpetas o `.zip`) de forma nativa en **GPU OpenGL** (`artwork1..5`, `<video>`, `<reloadbackgrounds>`, videos de fondo continuos, `<particles>` y carpetas independientes de Pointers, Videos y Themes), incluyendo decodificador **`.SWF` animado cuadro a cuadro** en Python puro (`SwfAnimationClip`), curvas clásicas de entrada/reposo (`elastic`, `bounce`, `flip`, `grow`, `sweep`, `pulse`, `squeeze`, `hover`, etc.) y edición visual en vivo desde Layout Studio.
+- **🎨 Art Studio (`playnexus/ui/art_studio/`)**: Sirve para **diseñar plantillas visuales (`.pnart`) y generar media personalizada en lote o individualmente** (carátulas, wheels, marquees, bezels, flyers, discos). Ofrece zonas vectoriales N-vértices en perspectiva 3D, recortes circulares para discos, capas ilimitadas de stickers/overlays, texto artístico/dinámico (`{title}`, `{year}`, `{manufacturer}`), Varita Mágica detectora de huecos, estilos de capa (sombra, trazo exterior, resplandor, color/desenfoque), guías magnéticas, Auto-Trim y exportación multi-zona directa desde listas de PlayNexus o carpetas sueltas.
+- **📐 Layout Studio (`playnexus/ui/layout_studio/`)**: Sirve para **editar visualmente cualquier layout, personalizar posiciones/animaciones y probarlo al instante sin reiniciar**. Ejecuta la clase `ThemeLayout` real sobre un lienzo canónico `1920x1080` en OpenGL con deformación proyectiva de 4 puntos (`corner_pins`), control de Z-order/opacidad/bloqueo, línea de tiempo a 60 FPS (`0.00s`–`5.00s`), editor WYSIWYG de `Theme.xml` de HyperSpin, respaldos automáticos en `Layouts/<Tema>/backups/` y **Sandbox en vivo** (`Ventana` / `Sin bordes` / `Pantalla completa`).
+- **🧰 ROM Manager / ROM Center (`playnexus/ui/rom_manager_tab.py`)**: Sirve para **auditar, limpiar, organizar, scrapear y optimizar toda tu colección de ROMs y multimedia**:
+  - Audita qué medios existen y cuáles faltan guiándose estrictamente por `MEDIA_REQUIREMENTS` de cada layout.
+  - Previsualizador dual (imagen con transparencia, PDF y video con línea de tiempo), asignación por arrastrar y soltar, acciones rápidas por fila (abrir carpeta, reemplazar ROM, borrado literal seguro de ROM + arte exclusiva, exportar/mover ROMs + media), exportación CSV y diálogo de **Copiar / Mover / Vincular** al agregar ROMs externas.
+  - **Scraper Online Multi-Fuente (`1`–`20` hilos paralelos):** Busca y descarga carátulas, logos, videos, manuales y metadatos desde **LaunchBox GamesDB** (consulta en vivo, sin clave API ni caché pesada), **ArcadeItalia (ADB)**, **Libretro Thumbnails** y **ScreenScraper API v2** (con selector exclusivo multi-región y slots extra).
+  - **Pro Toolkit:** Optimizador y conversor de imágenes (`PNG`/`WebP`/`JPEG`), normalizador MP4 vía `ffmpeg`, auditor no destructivo **1G1R** de duplicados y **Compresor Masivo ISO/CUE/GDI → CHD y RVZ** (`chdman` / `DolphinTool`) con actualización automática en las listas.
+- **🧬 XML Converter (`playnexus/ui/xml_converter_tab.py`)**: Sirve para **construir catálogos rápidos `.pncat` (PlayNexus Fast Catalog v1) combinando múltiples fuentes `.xml`, `.dat` e `.ini`** con orden de prioridad, selección explícita de columnas (`ALL_KNOWN_COLUMNS`) y vista previa tabular, acelerando la identificación de metadatos en sets enormes como MAME/Arcade.
+- **🏆 RetroAchievements (`playnexus/services/retroachievements.py`)**: Sirve para **sincronizar, consultar y registrar logros de RetroAchievements** mediante Web API v1. Calcula hashes MD5 compatibles con `rcheevos`, sincroniza listas por lotes, muestra logros desbloqueados y pendientes (`RAGameDetailDialog`), monitorea logros en vivo mientras jugás (`RARuntimeSession`) con notificaciones en pantalla y registra telemetría automática de partidas y tiempo jugado.
+- **⚡ Frontend Player, Audio, Saves y Overlays**: Renderizado GPU OpenGL a >60 FPS con video *zero-copy*, **20 layouts temáticos dedicados** + vistas genéricas (`Wheel`, `Grid`, `Showcase`, `Banners`, `Detalles`), música de fondo jerárquica (`bgm_manager.py`) con auto-ducking y Sound Packs, Gestor de Saves/Savestates con auto-backup `.zip` local o en la nube (`save_manager.py`), Bezel HUD transparente *click-through*, pantallas de Carga/Salida, Salvapantallas Arcade de 4 modos, lector PDF integrado, multi-idioma en texto plano (`lang/`) y persistencia 100 % portable en `.txt`.
+
+---
+
+## ✨ Novedades en v1.12.x – v1.13.2
 
 - **🌀 Motor HyperSpin 100 % GPU (OpenGL), Animaciones `.SWF` Cuadro a Cuadro y Edición Visual en Vivo:** `Layouts/HyperSpin/theme_layout.py` ahora renderiza de forma nativa en GPU (`GpuSceneViewport` + `GpuVideoSurface` *zero-copy* + `_WheelGpuCollector`) con respaldo automático a `QPainter` en modo `software`. Incorpora decodificador `.SWF` multi-cuadro en Python puro (`SwfAnimationClip`), soporte para `artwork1..5`, rotación de fondos `<reloadbackgrounds>`, videos de fondo continuos, partículas `<particles>`, todas las curvas clásicas de HyperSpin (`elastic`, `bounce`, `flip`, `grow`, `sweep`, `chase`, `arc`, `pendulum`, etc.) y edición visual WYSIWYG de `Theme.xml` con prueba de animaciones a 60 FPS directamente dentro de **🎨 Layout Studio** sin reiniciar.
 - **🎵 Audio de Consola Moderna (`BgmManager`), Videos de Fondo Continuos GPU y Sound Packs:**
@@ -392,7 +428,7 @@ Al ejecutar `python build_executables.py`, se compila una distribución rápida 
 
 ### 9. Layout Studio 2.0, Rom Manager, Scraper, Pro Toolkit, RetroAchievements y Extras
 - **Layout Studio 2.0:** Edición directa sobre `ThemeLayout` real en lienzo `1920x1080`, deformación proyectiva 4 puntos (`corner_pins`), línea de tiempo de animaciones a 60 FPS, copias de seguridad locales en `Layouts/<Tema>/backups/` y **Sandbox en vivo** multi-resolución.
-- **Rom Manager y Scraper Multi-Fuente (`1`–`20` hilos y Multi-Región):** Auditoría estricta guiada exclusivamente por `MEDIA_REQUIREMENTS` (sin diccionarios predictivos), sincronización inmediata de listas al volver desde la pestaña Biblioteca, reemplazo y borrado literal seguro de ROM+artes exclusivas, previsualizador dual imagen/PDF/video con timeline, exportación CSV y scraping integrado con **ArcadeItalia (ADB)**, **Libretro Thumbnails** y **ScreenScraper API v2** (cifrado local `enc1:`, de **`1` a `20` hilos paralelos**, botón de autodetección de `maxthreads` reales de tu cuenta vía `ssuserInfos.php` y semáforo concurrente dinámico). Incluye lectura de CRC32/tamaño interno en `.zip` de consola, respaldo limpio por `romnom`, comparación contra todos los nombres regionales (`noms`) y subtítulos traducidos (`[Ting]`/`[Tesp]`), soporte de `prefer_hd_video` y priorización automática según la región de la ROM (`(J)`, `(U)`, `(E)`, `(S)`). En **Buscar online… (individual)** conserva todas las regiones y variantes (`US · 3D`, `EU · 3D`, `JP · 2D`, `SP · 3D`, `Wheel HD`, etc.) con selector exclusivo de **1 sola región por tipo de medio** sincronizado en vivo con la vista previa, más descarga opcional de medios adicionales (`bezel`, `marquee`, `flyer`, `cabinet`, `manual`) con subcarpeta editable y creación automática.
+- **Rom Manager y Scraper Multi-Fuente (`1`–`20` hilos y Multi-Región):** Auditoría estricta guiada exclusivamente por `MEDIA_REQUIREMENTS` (sin diccionarios predictivos), sincronización inmediata de listas al volver desde la pestaña Biblioteca, reemplazo y borrado literal seguro de ROM+artes exclusivas, previsualizador dual imagen/PDF/video con timeline, exportación CSV y scraping integrado con **LaunchBox GamesDB** (en vivo sin clave ni caché), **ArcadeItalia (ADB)**, **Libretro Thumbnails** (con fallback oficial a GitHub + symlinks) y **ScreenScraper API v2** (cifrado local `enc1:`, de **`1` a `20` hilos paralelos**, botón de autodetección de `maxthreads` reales de tu cuenta vía `ssuserInfos.php` y semáforo concurrente dinámico). Incluye lectura de CRC32/tamaño interno en `.zip` de consola, respaldo limpio por `romnom`, comparación contra todos los nombres regionales (`noms`) y subtítulos traducidos (`[Ting]`/`[Tesp]`), soporte de `prefer_hd_video` y priorización automática según la región de la ROM (`(J)`, `(U)`, `(E)`, `(S)`). En **Buscar online… (individual)** conserva todas las regiones y variantes (`US · 3D`, `EU · 3D`, `JP · 2D`, `SP · 3D`, `Wheel HD`, etc.) con selector exclusivo de **1 sola región por tipo de medio** sincronizado en vivo con la vista previa, más descarga opcional de medios adicionales (`bezel`, `marquee`, `flyer`, `cabinet`, `manual`) con subcarpeta editable y creación automática.
 - **Pro Toolkit:** Optimizador y conversor de imágenes (`PNG`/`WebP`/`JPEG`), normalizador MP4 vía `ffmpeg`, auditor no destructivo 1G1R/duplicados y **Compresor Masivo ISO/CUE/GDI → CHD y RVZ** (`chdman` y `DolphinTool`) con actualización automática de rutas en PlayNexus.
 - **Gestor de Saves, Savestates y Auto-Backup Local/Nube:** Detección automática de partidas y savestates (con miniaturas `.state.png`), copias `.zip` versionadas al cerrar el emulador y restauración en 1 clic.
 - **Audio Moderno, RetroAchievements API v1, Visor PDF in-app, Menú Rápido Arcade, Shaders/Partículas y Guardián WASAPI (`audio_guard.py`).**
@@ -430,7 +466,7 @@ PlayNexus_Frontend/
 ├── Layouts/                  # 20 temas dedicados por consola/arcade/HyperSpin + gtc-common
 └── playnexus/
     ├── __init__.py           # Inicialización de QtMultimedia FFmpeg e i18n temprano
-    ├── __version__.py        # Versión centralizada (v1.12.0) y commit incrustado
+    ├── __version__.py        # Versión centralizada (v1.13.2) y commit incrustado
     ├── __main__.py           # Enrutador CLI (--player o Configurador)
     ├── db.py                 # Motor de almacenamiento en texto plano y telemetría
     ├── i18n.py               # Motor de carga multi-idioma desde lang/*.txt y reinicio

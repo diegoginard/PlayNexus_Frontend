@@ -609,10 +609,18 @@ manual.zoom_in_tip = Acercar (+)
 manual.zoom_out_tip = Alejar (-)
 
 # --- mw ---
+mw.add_files.btn_copy = Copiar a carpeta de ROMs
+mw.add_files.btn_link_only = Solo vincular ruta actual
+mw.add_files.btn_move = Mover a carpeta de ROMs
 mw.add_files.dlg_title = Agregar juegos a '{name}'
 mw.add_files.done_status = Se procesaron los archivos. Agregados a la biblioteca: {count}
 mw.add_files.filter_exts = Extensiones de la lista ({exts});;Todos los archivos (*.*)
 mw.add_files.filtered_msg = '{name}' es una lista filtrada vinculada a una lista origen.\nPara incorporar juegos, agrégalos a la lista de origen y luego sincroniza esta lista.
+mw.add_files.import_msg = Hay {count} archivo(s) seleccionado(s) fuera de la carpeta de ROMs de la lista:\n{folder}\n\n¿Querés copiarlos o moverlos a esa carpeta?
+mw.add_files.import_title = Importar ROMs a la carpeta de la lista
+mw.add_files.overwrite_msg = Ya existen {count} archivo(s) con el mismo nombre en:\n{folder}\n\n¿Querés sobrescribirlos? (Si elegís 'No', se vincularán los archivos existentes en destino).
+mw.add_files.overwrite_title = Archivos existentes
+mw.add_files.transfer_err_title = No se pudieron copiar/mover algunos archivos
 mw.center.add_files_btn = ＋ Agregar archivos
 mw.center.count_zero = 0 juegos
 mw.center.edit_game_btn = ✎ Editar juego

@@ -609,10 +609,18 @@ manual.zoom_in_tip = Zoom in (+)
 manual.zoom_out_tip = Zoom out (-)
 
 # --- mw ---
+mw.add_files.btn_copy = Copy to ROMs folder
+mw.add_files.btn_link_only = Link original path only
+mw.add_files.btn_move = Move to ROMs folder
 mw.add_files.dlg_title = Add games to '{name}'
 mw.add_files.done_status = Files processed. Added to library: {count}
 mw.add_files.filter_exts = List extensions ({exts});;All files (*.*)
 mw.add_files.filtered_msg = '{name}' is a filtered list linked to a source list.\nTo add games, add them to the source list and then sync this list.
+mw.add_files.import_msg = {count} selected file(s) are outside the list's ROMs folder:\n{folder}\n\nDo you want to copy or move them into that folder?
+mw.add_files.import_title = Import ROMs into list folder
+mw.add_files.overwrite_msg = There are already {count} file(s) with the same name in:\n{folder}\n\nDo you want to overwrite them? (Choosing 'No' will link the existing files in the destination folder.)
+mw.add_files.overwrite_title = Files Already Exist
+mw.add_files.transfer_err_title = Could not copy/move some files
 mw.center.add_files_btn = ＋ Add files
 mw.center.count_zero = 0 games
 mw.center.edit_game_btn = ✎ Edit game

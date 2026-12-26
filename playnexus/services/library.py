@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import json
 import os
 import re
+import shutil
 import xml.etree.ElementTree as ET
 
 from playnexus.i18n import tr
@@ -1047,6 +1048,105 @@ def add_game(
         notes=notes,
         xml_metadata=xml_metadata,
     )
+
+
+_CUE_FILE_LINE_RE = re.compile(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))\s+', re.IGNORECASE)
+
+
+def is_path_inside_folders(file_path: str | Path, folders: list[str] | tuple[str, ...]) -> bool:
+    """Retorna True si `file_path` reside dentro de alguna carpeta en `folders`."""
+    if not file_path or not folders:
+        return False
+    try:
+        target_abs = os.path.normcase(os.path.abspath(str(file_path)))
+    except OSError:
+        return False
+    for folder in folders:
+        clean_dir = str(folder or "").strip()
+        if not clean_dir:
+            continue
+        try:
+            dir_abs = os.path.normcase(os.path.abspath(clean_dir))
+            if os.path.commonpath([target_abs, dir_abs]) == dir_abs:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _extract_cue_referenced_files(cue_path: Path) -> list[Path]:
+    """Obtiene los archivos de pista (.bin/.img/.wav) referenciados junto a un `.cue`."""
+    refs: list[Path] = []
+    seen: set[str] = set()
+    try:
+        text = cue_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return refs
+    for line in text.splitlines():
+        m = _CUE_FILE_LINE_RE.match(line)
+        if not m:
+            continue
+        raw_name = (m.group(1) or m.group(2) or "").strip()
+        if not raw_name:
+            continue
+        cand = cue_path.parent / Path(raw_name).name
+        if cand.is_file():
+            k = os.path.normcase(str(cand))
+            if k not in seen:
+                seen.add(k)
+                refs.append(cand)
+    return refs
+
+
+def _transfer_rom_file(src: Path, dst: Path, *, move: bool, overwrite: bool) -> None:
+    if not src.is_file():
+        raise FileNotFoundError(str(src))
+    if dst.exists():
+        try:
+            if os.path.samefile(src, dst):
+                return
+        except OSError:
+            pass
+        if not overwrite:
+            return
+
+    tmp = dst.parent / f".tmp_pn_import_{os.getpid()}_{dst.name}"
+    try:
+        shutil.copy2(str(src), str(tmp))
+        os.replace(str(tmp), str(dst))
+    finally:
+        if tmp.is_file():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    if move and dst.is_file():
+        src.unlink()
+
+
+def import_rom_to_folder(
+    src_path: str | Path,
+    dest_folder: str | Path,
+    *,
+    mode: str = "copy",
+    overwrite: bool = False,
+) -> Path:
+    """
+    Copia o mueve una ROM (y sus pistas si es `.cue`) a `dest_folder`.
+    Retorna la ruta final de la ROM dentro de `dest_folder`.
+    """
+    src = Path(src_path)
+    dest_dir = Path(dest_folder)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    is_move = str(mode or "copy").strip().lower() == "move"
+
+    if src.suffix.lower() == ".cue":
+        for aux_file in _extract_cue_referenced_files(src):
+            _transfer_rom_file(aux_file, dest_dir / aux_file.name, move=is_move, overwrite=overwrite)
+
+    dst = dest_dir / src.name
+    _transfer_rom_file(src, dst, move=is_move, overwrite=overwrite)
+    return dst
 
 
 # ----------------------------------------------------------------------
