@@ -1,3 +1,4 @@
+<meta name="google-site-verification" content="JqRCEGK7GR83qTJRpHmToGC17Stbxrs9jY4nNofiJt0" />
 <a id="english"></a>
 
 # PlayNexus v1.13.2 — Emulation Frontend for Windows
