@@ -647,6 +647,20 @@ class MediaPreviewWidget(QWidget):
         self.btn_set_folder.setVisible(False)
         layout.addWidget(self.btn_set_folder)
 
+        # Botón para examinar y asignar archivo manualmente (visible cuando falta la media en carpeta válida)
+        self.btn_browse_media = QPushButton(tr("rom_mgr.btn_browse_media", "📂 Browse…"))
+        self.btn_browse_media.setStyleSheet(
+            "QPushButton { background-color: #212737; border: 1px solid #3c4763; border-radius: 6px; "
+            "color: #e2e8f0; font-weight: 600; padding: 6px 12px; }"
+            "QPushButton:hover { background-color: #2c354c; border-color: #7c69ef; }"
+        )
+        self.btn_browse_media.setToolTip(
+            tr("rom_mgr.btn_browse_media_tip", "Open file explorer to pick an image, video or manual for this ROM")
+        )
+        self.btn_browse_media.clicked.connect(self._on_browse_media_clicked)
+        self.btn_browse_media.setVisible(False)
+        layout.addWidget(self.btn_browse_media)
+
     def _setup_player(self):
         self.player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
@@ -670,6 +684,10 @@ class MediaPreviewWidget(QWidget):
         if self._current_spec:
             self.assign_folder_requested.emit(self._current_spec.key)
 
+    def _on_browse_media_clicked(self):
+        if self._current_rom and self._current_spec and self._current_spec.folder_exists and self._current_rom.stem:
+            self.assign_file_requested.emit("")
+
     def _on_file_dropped(self, source_path: str):
         if self._current_rom and self._current_spec and self._current_spec.folder_exists:
             self.assign_file_requested.emit(source_path)
@@ -677,8 +695,10 @@ class MediaPreviewWidget(QWidget):
     def _on_canvas_double_clicked(self):
         if self._current_video_path:
             self.toggle_play_pause()
-        elif self._current_slot and self._current_slot.file_path:
+        elif self._current_slot and self._current_slot.file_path and os.path.isfile(self._current_slot.file_path):
             _open_in_file_explorer(self._current_slot.file_path, is_dir=False)
+        elif self._current_rom and self._current_spec and self._current_spec.folder_exists and self._current_rom.stem:
+            self.assign_file_requested.emit("")
 
     def stop_and_release(self, flush_events: bool = True):
         """Detiene el reproductor y libera el handle de archivo en Windows/Media Foundation."""
@@ -846,6 +866,7 @@ class MediaPreviewWidget(QWidget):
         self.btn_checkerboard.setVisible(False)
         self.suggestions_frame.setVisible(False)
         self.btn_set_folder.setVisible(False)
+        self.btn_browse_media.setVisible(False)
         self._set_pdf_button_path("")
         self.canvas.set_drop_config(False)
         self.canvas.show_empty(tr("rom_mgr.no_selection", "No selection"), message)
@@ -884,6 +905,7 @@ class MediaPreviewWidget(QWidget):
         # Hay archivo existente para previsualizar
         if slot.file_path and os.path.isfile(slot.file_path):
             self.suggestions_frame.setVisible(False)
+            self.btn_browse_media.setVisible(False)
 
             if slot.media_kind == "video":
                 self.btn_checkerboard.setVisible(False)
@@ -949,6 +971,7 @@ class MediaPreviewWidget(QWidget):
             self.canvas.show_empty(tr("rom_mgr.no_folder_canvas_title", "📁 Media folder not configured"), subtitle)
             self.meta_lbl.setText(slot.note or tr("rom_mgr.no_folder_meta", "No folder configured"))
             self.suggestions_frame.setVisible(False)
+            self.btn_browse_media.setVisible(False)
         else:
             expected_file = f"{rom.stem}{spec.extensions[0] if spec.extensions else ''}"
             subtitle = tr(
@@ -956,7 +979,7 @@ class MediaPreviewWidget(QWidget):
                 "Expected file: {expected}\n"
                 "Layout supported extensions: {exts}\n"
                 "Folder: {folder}\n\n"
-                "💡 You can drag and drop a file here to copy and rename it automatically.",
+                "💡 You can drag and drop a file here or click Browse… to copy and rename it automatically.",
                 expected=expected_file,
                 exts=ext_list,
                 folder=spec.folder_path,
@@ -970,6 +993,7 @@ class MediaPreviewWidget(QWidget):
             self.meta_lbl.setText(
                 slot.note or tr("rom_mgr.not_found_in_folder", "Not found in {folder}", folder=spec.folder_path)
             )
+            self.btn_browse_media.setVisible(bool(rom.stem))
             self._rebuild_suggestions(fuzzy_candidates or [])
 
     def _set_pdf_button_path(self, pdf_path: str):

@@ -114,6 +114,37 @@ _composition_mode = composition_mode_for_blend
 
 
 @dataclass
+class SlotSubImage:
+    """Imagen individual apilada dentro de un mismo vector o disco (comparte recorte y perspectiva 3D)."""
+
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    name: str = ""
+    image_path: str = ""
+    visible: bool = True
+    opacity: float = 1.0
+    blend_mode: str = "normal"
+    fit_mode: str = "cover"
+    inner_zoom: float = 1.0
+    inner_offset_x: float = 0.0
+    inner_offset_y: float = 0.0
+    inner_rotation: float = 0.0
+    flip_h: bool = False
+    flip_v: bool = False
+
+    def clone(self) -> "SlotSubImage":
+        return SlotSubImage.from_dict(self.to_dict())
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "SlotSubImage":
+        valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
+        filtered = {k: v for k, v in dict(data).items() if k in valid_fields}
+        return cls(**filtered)
+
+
+@dataclass
 class ArtSlot:
     """Capa o zona dentro de un template de Art Studio (vector, disc, sticker o text)."""
 
@@ -152,6 +183,7 @@ class ArtSlot:
     sample_image_path: str = ""
     sticker_image_path: str = ""
     media_binding: str = ""  # '', 'boxart', 'snap', 'titles', 'flyer', 'wheel', 'cartart', 'marquee', 'cabinet'
+    sub_images: list[SlotSubImage] = field(default_factory=list)
 
     # Propiedades exclusivas de capa de Texto (shape == "text")
     text_content: str = "{title}"
@@ -317,9 +349,16 @@ class ArtSlot:
             raw["corner_radii"] = [cr, cr, cr, cr]
             raw["uniform_corners"] = True
 
+        raw_subs = raw.pop("sub_images", None)
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
         slot = cls(**filtered)
+        if isinstance(raw_subs, list):
+            slot.sub_images = [
+                SlotSubImage.from_dict(item)
+                for item in raw_subs
+                if isinstance(item, Mapping)
+            ]
         slot.ensure_corner_radii()
         return slot
 
@@ -395,6 +434,15 @@ class ArtTemplate:
                 cand_s = base_dir / Path(s.sticker_image_path).name
                 if cand_s.is_file():
                     s.sticker_image_path = str(cand_s)
+            if s.sample_image_path and not os.path.isfile(s.sample_image_path):
+                cand_m = base_dir / Path(s.sample_image_path).name
+                if cand_m.is_file():
+                    s.sample_image_path = str(cand_m)
+            for sub in s.sub_images:
+                if sub.image_path and not os.path.isfile(sub.image_path):
+                    cand_sub = base_dir / Path(sub.image_path).name
+                    if cand_sub.is_file():
+                        sub.image_path = str(cand_sub)
         return tpl
 
 
@@ -733,12 +781,12 @@ def _draw_fitted_qimage(
     painter: QPainter,
     src_img: QImage,
     target: QRectF,
-    slot: ArtSlot,
+    slot: ArtSlot | SlotSubImage,
     scale_offsets: float = 1.0,
 ) -> None:
     if target.width() <= 0 or target.height() <= 0 or src_img.isNull():
         return
-    zoom = max(0.1, float(slot.inner_zoom))
+    zoom = max(0.05, float(slot.inner_zoom))
     if slot.fit_mode == "stretch":
         w, h = target.width() * zoom, target.height() * zoom
     else:
@@ -1041,6 +1089,28 @@ def apply_slot_layer_styles(layer: QImage, slot: ArtSlot) -> QImage:
     return out
 
 
+def _draw_stacked_entries(
+    painter: QPainter,
+    entries: Sequence[tuple[ArtSlot | SlotSubImage, QImage]],
+    target: QRectF,
+    scale_offsets: float = 1.0,
+) -> None:
+    """Dibuja una o varias imágenes apiladas dentro del mismo espacio geométrico/perspectiva del vector o disco."""
+    for framing, img in entries:
+        if img.isNull():
+            continue
+        if isinstance(framing, SlotSubImage):
+            if not framing.visible or framing.opacity <= 0.005:
+                continue
+            painter.save()
+            painter.setOpacity(max(0.0, min(1.0, float(framing.opacity))))
+            painter.setCompositionMode(composition_mode_for_blend(framing.blend_mode))
+            _draw_fitted_qimage(painter, img, target, framing, scale_offsets=scale_offsets)
+            painter.restore()
+        else:
+            _draw_fitted_qimage(painter, img, target, framing, scale_offsets=scale_offsets)
+
+
 def render_slot_layer(
     slot: ArtSlot,
     src_img: Optional[QImage],
@@ -1049,14 +1119,17 @@ def render_slot_layer(
     supersample: int = 2,
     template_img: Optional[QImage] = None,
     game_context: Optional[Mapping[str, Any]] = None,
+    sub_entries: Optional[Sequence[tuple[SlotSubImage, QImage]]] = None,
 ) -> QImage:
-    """Renderiza una capa (vector, disc, sticker o text) con sus ajustes y estilos en un QImage."""
+    """Renderiza una capa (vector, disc, sticker o text) con sus ajustes, pila interna y estilos en un QImage."""
     ss = max(1, int(supersample))
     ss_w = max(1, int(canvas_w) * ss)
     ss_h = max(1, int(canvas_h) * ss)
 
-    # Preparar imagen fuente para vector / disc / sticker / text
+    # Preparar lista de entradas (framing, QImage) para vector / disc / sticker / text
+    draw_entries: list[tuple[ArtSlot | SlotSubImage, QImage]] = []
     work_img: Optional[QImage] = src_img
+
     if slot.shape == "text":
         if len(slot.points) >= 4:
             pts = [QPointF(float(pt[0]), float(pt[1])) for pt in slot.points[:4]]
@@ -1066,6 +1139,19 @@ def render_slot_layer(
             br = slot.bounding_rect()
             qw, qh = max(16.0, br.width()), max(16.0, br.height())
         work_img = render_text_qimage(slot, int(round(qw)), int(round(qh)), supersample=ss, game_context=game_context)
+    elif sub_entries is not None:
+        for sub_cfg, raw_im in sub_entries:
+            if not sub_cfg.visible or raw_im is None or raw_im.isNull():
+                continue
+            adj_im = apply_image_adjustments(
+                raw_im,
+                brightness=slot.adj_brightness,
+                contrast=slot.adj_contrast,
+                saturation=slot.adj_saturation,
+                blur_radius=slot.adj_blur,
+            )
+            if not adj_im.isNull():
+                draw_entries.append((sub_cfg, adj_im))
     elif work_img is not None and not work_img.isNull():
         work_img = apply_image_adjustments(
             work_img,
@@ -1074,8 +1160,15 @@ def render_slot_layer(
             saturation=slot.adj_saturation,
             blur_radius=slot.adj_blur,
         )
+        if not work_img.isNull():
+            draw_entries.append((slot, work_img))
 
-    if work_img is None or work_img.isNull():
+    if slot.shape == "text":
+        if work_img is None or work_img.isNull():
+            empty = QImage(max(1, int(canvas_w)), max(1, int(canvas_h)), QImage.Format.Format_RGBA8888)
+            empty.fill(Qt.GlobalColor.transparent)
+            return empty
+    elif not draw_entries:
         empty = QImage(max(1, int(canvas_w)), max(1, int(canvas_h)), QImage.Format.Format_RGBA8888)
         empty.fill(Qt.GlobalColor.transparent)
         return empty
@@ -1098,7 +1191,7 @@ def render_slot_layer(
             hole.addEllipse(QPointF(cx, cy), r_in, r_in)
             path = path.subtracted(hole)
         p.setClipPath(path)
-        _draw_fitted_qimage(p, work_img, QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0), slot, scale_offsets=float(ss))
+        _draw_stacked_entries(p, draw_entries, QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0), scale_offsets=float(ss))
 
     elif len(slot.points) >= 3:
         radii = slot.ensure_corner_radii()
@@ -1130,18 +1223,18 @@ def render_slot_layer(
             if QTransform.quadToQuad(src_poly, dst_poly, tx):
                 p.save()
                 p.setTransform(tx, combine=True)
-                if slot.shape == "text":
+                if slot.shape == "text" and work_img is not None:
                     p.drawImage(src_rect, work_img, QRectF(work_img.rect()))
                 else:
-                    _draw_fitted_qimage(p, work_img, src_rect, slot, scale_offsets=float(ss))
+                    _draw_stacked_entries(p, draw_entries, src_rect, scale_offsets=float(ss))
                 p.restore()
                 warped_drawn = True
 
         if not warped_drawn:
-            if slot.shape == "text":
+            if slot.shape == "text" and work_img is not None:
                 p.drawImage(clip_path.boundingRect(), work_img, QRectF(work_img.rect()))
             else:
-                _draw_fitted_qimage(p, work_img, clip_path.boundingRect(), slot, scale_offsets=float(ss))
+                _draw_stacked_entries(p, draw_entries, clip_path.boundingRect(), scale_offsets=float(ss))
 
     p.end()
 
@@ -1163,12 +1256,12 @@ def render_slot_layer(
 
 def render_template(
     template: ArtTemplate,
-    slot_images: Mapping[str, str | Path | QImage],
+    slot_images: Mapping[str, str | Path | QImage | Sequence[SlotSubImage]],
     supersample: int = 2,
     game_context: Optional[Mapping[str, Any]] = None,
     apply_auto_trim: Optional[bool] = None,
 ) -> QImage:
-    """Compone todas las capas visibles, textos, stickers y template en un QImage RGBA8888 final."""
+    """Compone todas las capas visibles, textos, stickers, pilas de sub-imágenes y template en un QImage RGBA8888 final."""
     w, h = max(1, int(template.canvas_width)), max(1, int(template.canvas_height))
     canvas = QImage(w, h, QImage.Format.Format_RGBA8888)
     bg_col = (template.background_color or "").strip()
@@ -1211,6 +1304,8 @@ def render_template(
         else:
             slot: ArtSlot = obj  # type: ignore[assignment]
             src_im: Optional[QImage] = None
+            sub_entries: Optional[list[tuple[SlotSubImage, QImage]]] = None
+
             if slot.shape == "text":
                 src_im = None
             elif slot.shape == "sticker":
@@ -1222,13 +1317,31 @@ def render_template(
                 if src_im is None or src_im.isNull():
                     continue
             else:
-                src_ref = slot_images.get(slot.id) or slot.sample_image_path
-                if isinstance(src_ref, QImage):
-                    src_im = src_ref
-                elif src_ref and os.path.isfile(str(src_ref)):
-                    src_im = QImage(str(src_ref))
-                if src_im is None or src_im.isNull():
-                    continue
+                override_val = slot_images.get(slot.id)
+                active_subs: Optional[Sequence[SlotSubImage]] = None
+                if isinstance(override_val, (list, tuple)):
+                    active_subs = override_val
+                elif override_val is None and slot.sub_images:
+                    active_subs = slot.sub_images
+
+                if active_subs is not None:
+                    sub_entries = []
+                    for sub in active_subs:
+                        if not sub.visible or not sub.image_path or not os.path.isfile(sub.image_path):
+                            continue
+                        im_sub = QImage(sub.image_path)
+                        if not im_sub.isNull():
+                            sub_entries.append((sub, im_sub))
+                    if not sub_entries:
+                        continue
+                else:
+                    src_ref = override_val or slot.sample_image_path
+                    if isinstance(src_ref, QImage):
+                        src_im = src_ref
+                    elif src_ref and os.path.isfile(str(src_ref)):
+                        src_im = QImage(str(src_ref))
+                    if src_im is None or src_im.isNull():
+                        continue
 
             layer = render_slot_layer(
                 slot,
@@ -1238,6 +1351,7 @@ def render_template(
                 supersample=supersample,
                 template_img=template_img,
                 game_context=game_context,
+                sub_entries=sub_entries,
             )
             cp.save()
             cp.setOpacity(max(0.0, min(1.0, float(slot.opacity))))
@@ -1261,11 +1375,13 @@ def batch_render_template(
     supersample: int = 2,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    sub_image_id: str = "",
 ) -> tuple[int, int, list[str]]:
     """
-    Genera artes en lote soportando dos formatos de `items`:
-    1. Legado simple: `(output_stem, source_image_path)` usando `slot_id`.
-    2. Multi-zona / Lista PlayNexus: `dict` con `{"stem": str, "slot_images": dict[slot_id, path], "game": dict}`.
+    Genera artes en lote soportando:
+    1. `(output_stem, source_image_path)` usando `slot_id` (y si la zona tiene `sub_images` apiladas,
+       reemplaza únicamente la sub-imagen activa `sub_image_id` conservando las demás capas del vector).
+    2. `dict` con `{"stem": str, "slot_images": dict[slot_id, path], "game": dict}`.
     """
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -1273,6 +1389,8 @@ def batch_render_template(
     ext = ext.lower()
     fmt = "JPEG" if ext in (".jpg", ".jpeg") else ("WEBP" if ext == ".webp" else "PNG")
     quality = 92 if fmt in ("JPEG", "WEBP") else -1
+
+    target_slot = next((s for s in template.slots if s.id == slot_id), None) if slot_id else None
 
     total = len(items)
     ok_count = 0
@@ -1284,12 +1402,29 @@ def batch_render_template(
             break
         if isinstance(entry, dict):
             stem = str(entry.get("stem") or f"art_{idx}")
-            slot_map = dict(entry.get("slot_images") or {})
+            slot_map: dict[str, Any] = dict(entry.get("slot_images") or {})
             game_ctx = entry.get("game")
         else:
             stem_raw, src_path = entry
             stem = str(stem_raw)
-            slot_map = {slot_id: str(src_path)} if slot_id else {}
+            slot_map = {}
+            if slot_id:
+                if target_slot is not None and target_slot.sub_images:
+                    cloned_subs = [sub.clone() for sub in target_slot.sub_images]
+                    replaced = False
+                    if sub_image_id:
+                        for sub in cloned_subs:
+                            if sub.id == sub_image_id:
+                                sub.image_path = str(src_path)
+                                sub.visible = True
+                                replaced = True
+                                break
+                    if not replaced and cloned_subs:
+                        cloned_subs[-1].image_path = str(src_path)
+                        cloned_subs[-1].visible = True
+                    slot_map[slot_id] = cloned_subs
+                else:
+                    slot_map[slot_id] = str(src_path)
             game_ctx = {"title": stem, "rom_name": stem}
 
         if progress_cb:

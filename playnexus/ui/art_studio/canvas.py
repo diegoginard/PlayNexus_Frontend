@@ -19,6 +19,7 @@ import copy
 import json
 import math
 import os
+from pathlib import Path
 from typing import Any, Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -44,6 +45,7 @@ from playnexus.i18n import tr
 from playnexus.services.art_studio import (
     ArtSlot,
     ArtTemplate,
+    SlotSubImage,
     build_rounded_polygon_path,
     composition_mode_for_blend,
     detect_template_window_quad,
@@ -95,6 +97,7 @@ class ArtStudioCanvas(QWidget):
         # Contexto opcional para previsualizar juegos reales en Generar Media
         self.preview_game_context: Optional[dict[str, Any]] = None
         self.slot_image_overrides: dict[str, str] = {}
+        self.selected_sub_image_by_slot: dict[str, str] = {}
 
         self._zoom: float = 0.6
         self._pan: QPointF = QPointF(40.0, 40.0)
@@ -154,12 +157,60 @@ class ArtStudioCanvas(QWidget):
         self.selected_slot_id = template.slots[0].id if template.slots else None
         self.selected_corner_indices.clear()
         self.slot_image_overrides.clear()
+        self.selected_sub_image_by_slot.clear()
+        for s in template.slots:
+            if s.sub_images:
+                self.selected_sub_image_by_slot[s.id] = s.sub_images[-1].id
         self._slot_render_cache.clear()
         self._undo_stack.clear()
         self._redo_stack.clear()
         if reset_view:
             self.fit_to_view()
         self.update()
+
+    def get_active_sub_image(self, slot: Optional[ArtSlot] = None) -> Optional[SlotSubImage]:
+        target_slot = slot if slot is not None else self._find_slot(self.selected_slot_id)
+        if target_slot is None or not target_slot.sub_images:
+            return None
+        wanted_id = self.selected_sub_image_by_slot.get(target_slot.id, "")
+        for sub in target_slot.sub_images:
+            if sub.id == wanted_id:
+                return sub
+        top_sub = target_slot.sub_images[-1]
+        self.selected_sub_image_by_slot[target_slot.id] = top_sub.id
+        return top_sub
+
+    def set_active_sub_image(self, slot_id: str, sub_id: str) -> None:
+        self.selected_sub_image_by_slot[slot_id] = sub_id
+
+    def get_framing_target(self, slot: Optional[ArtSlot] = None) -> Optional[ArtSlot | SlotSubImage]:
+        target_slot = slot if slot is not None else self._find_slot(self.selected_slot_id)
+        if target_slot is None:
+            return None
+        if target_slot.sub_images:
+            return self.get_active_sub_image(target_slot)
+        return target_slot
+
+    def add_sub_image_to_slot(self, slot: ArtSlot, image_path: str) -> SlotSubImage:
+        is_first = len(slot.sub_images) == 0
+        sub = SlotSubImage(
+            name=Path(image_path).name,
+            image_path=image_path,
+            visible=True,
+            opacity=1.0,
+            blend_mode="normal",
+            fit_mode=slot.fit_mode if is_first else "contain",
+            inner_zoom=float(slot.inner_zoom) if is_first else 1.0,
+            inner_offset_x=float(slot.inner_offset_x) if is_first else 0.0,
+            inner_offset_y=float(slot.inner_offset_y) if is_first else 0.0,
+            inner_rotation=float(slot.inner_rotation) if is_first else 0.0,
+            flip_h=bool(slot.flip_h) if is_first else False,
+            flip_v=bool(slot.flip_v) if is_first else False,
+        )
+        slot.sub_images.append(sub)
+        self.selected_sub_image_by_slot[slot.id] = sub.id
+        self.invalidate_render_cache(slot.id)
+        return sub
 
     def clear_pixmap_cache(self) -> None:
         self._pixmap_cache.clear()
@@ -481,10 +532,31 @@ class ArtStudioCanvas(QWidget):
 
     def _paint_slot(self, painter: QPainter, slot: ArtSlot, tpl_qimg: Optional[QImage]) -> None:
         cw, ch = max(1, self.template.canvas_width), max(1, self.template.canvas_height)
-        src_path = self._resolve_slot_source_path(slot)
-        src_im = None if slot.shape == "text" else self._get_qimage(src_path)
+        has_sub_stack = slot.is_media_zone and bool(slot.sub_images)
+        sub_entries: Optional[list[tuple[SlotSubImage, QImage]]] = None
+        sub_mtime_sig = ""
+        src_path = ""
+        src_im: Optional[QImage] = None
 
-        if slot.shape != "text" and src_im is None:
+        if has_sub_stack:
+            sub_entries = []
+            sig_parts: list[str] = []
+            for sub in slot.sub_images:
+                if not sub.visible or not sub.image_path:
+                    continue
+                qim_sub = self._get_qimage(sub.image_path)
+                if qim_sub is not None:
+                    mt_sub = self._file_mtime_ns(sub.image_path)
+                    sig_parts.append(f"{sub.id}:{sub.image_path}:{mt_sub}")
+                    sub_entries.append((sub, qim_sub))
+            if not sub_entries:
+                return
+            sub_mtime_sig = ";".join(sig_parts)
+        else:
+            src_path = self._resolve_slot_source_path(slot)
+            src_im = None if slot.shape == "text" else self._get_qimage(src_path)
+
+        if not has_sub_stack and slot.shape != "text" and src_im is None:
             # Relleno translúcido de guía cuando una zona aún no tiene imagen cargada
             painter.save()
             try:
@@ -524,7 +596,10 @@ class ArtStudioCanvas(QWidget):
             ctx_sig = json.dumps(self.preview_game_context, sort_keys=True, default=str)
         tpl_mtime = self._file_mtime_ns(self.template.template_image_path) if slot.use_template_alpha_mask else 0
         src_mtime = self._file_mtime_ns(src_path) if src_path else 0
-        cache_sig = f"{cw}x{ch}|{src_path}:{src_mtime}|{tpl_mtime}|{ctx_sig}|{json.dumps(slot.to_dict(), sort_keys=True)}"
+        cache_sig = (
+            f"{cw}x{ch}|{src_path}:{src_mtime}|{sub_mtime_sig}|{tpl_mtime}|"
+            f"{ctx_sig}|{json.dumps(slot.to_dict(), sort_keys=True)}"
+        )
 
         cached_entry = self._slot_render_cache.get(slot.id)
         if cached_entry is not None and cached_entry[0] == cache_sig:
@@ -538,6 +613,7 @@ class ArtStudioCanvas(QWidget):
                 supersample=1,
                 template_img=tpl_qimg,
                 game_context=self.preview_game_context,
+                sub_entries=sub_entries,
             )
             rendered_pm = QPixmap.fromImage(qimg)
             # Evitar inflar caché durante arrastre continuo; guardar solo la última revisión por slot
@@ -891,17 +967,20 @@ class ArtStudioCanvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
 
-        # Modo Generar Media (edit_mode == False): clic selecciona zona y arrastrar reencuadra la imagen interna
+        # Modo Generar Media (edit_mode == False): clic selecciona zona y arrastrar reencuadra la sub-imagen activa
         if not self.edit_mode:
             hit = self._hit_test_slot_body(canvas_pt)
             if hit is not None and hit.is_media_zone:
                 if self.selected_slot_id != hit.id:
                     self.selected_slot_id = hit.id
                     self.slot_selected.emit(hit.id)
-                self._drag_mode = "pan_inner"
-                self._drag_start_canvas = canvas_pt
-                self._drag_start_inner_offset = (hit.inner_offset_x, hit.inner_offset_y)
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                has_loaded_img = bool(hit.sub_images) or bool(self._resolve_slot_source_path(hit))
+                target = self.get_framing_target(hit)
+                if has_loaded_img and target is not None:
+                    self._drag_mode = "pan_inner"
+                    self._drag_start_canvas = canvas_pt
+                    self._drag_start_inner_offset = (target.inner_offset_x, target.inner_offset_y)
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 self.update()
             else:
                 self._drag_mode = "pan"
@@ -924,13 +1003,15 @@ class ArtStudioCanvas(QWidget):
                 if self.selected_slot_id != hit_inner.id:
                     self.selected_slot_id = hit_inner.id
                     self.slot_selected.emit(hit_inner.id)
-                self.push_undo()
-                self._drag_mode = "pan_inner"
-                self._drag_start_canvas = canvas_pt
-                self._drag_start_inner_offset = (hit_inner.inner_offset_x, hit_inner.inner_offset_y)
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                self.update()
-                return
+                target = self.get_framing_target(hit_inner)
+                if target is not None:
+                    self.push_undo()
+                    self._drag_mode = "pan_inner"
+                    self._drag_start_canvas = canvas_pt
+                    self._drag_start_inner_offset = (target.inner_offset_x, target.inner_offset_y)
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self.update()
+                    return
 
         # Modo Caja de Transformación (8 handles de escala + rotación)
         if self.tool_mode == "bbox" and sel is not None and sel.visible and not sel.locked:
@@ -1034,13 +1115,15 @@ class ArtStudioCanvas(QWidget):
         mods = event.modifiers()
 
         if self._drag_mode == "pan_inner":
-            dx = canvas_pt.x() - self._drag_start_canvas.x()
-            dy = canvas_pt.y() - self._drag_start_canvas.y()
-            sel.inner_offset_x = round(self._drag_start_inner_offset[0] + dx, 1)
-            sel.inner_offset_y = round(self._drag_start_inner_offset[1] + dy, 1)
-            self.invalidate_render_cache(sel.id)
-            self.slot_modified.emit(sel.id)
-            self.update()
+            target = self.get_framing_target(sel)
+            if target is not None:
+                dx = canvas_pt.x() - self._drag_start_canvas.x()
+                dy = canvas_pt.y() - self._drag_start_canvas.y()
+                target.inner_offset_x = round(self._drag_start_inner_offset[0] + dx, 1)
+                target.inner_offset_y = round(self._drag_start_inner_offset[1] + dy, 1)
+                self.invalidate_render_cache(sel.id)
+                self.slot_modified.emit(sel.id)
+                self.update()
             return
 
         if self._drag_mode == "bbox_rotate":
@@ -1190,17 +1273,19 @@ class ArtStudioCanvas(QWidget):
         delta = event.angleDelta().y()
         if delta == 0:
             return
-        # Alt + Rueda (o Ctrl + Rueda en Generar Media) -> Zoom interno de la imagen en la zona seleccionada
+        # Alt + Rueda (o Ctrl + Rueda en Generar Media) -> Zoom interno de la sub-imagen activa en la zona seleccionada
         mods = event.modifiers()
         if (mods & Qt.KeyboardModifier.AltModifier) or (not self.edit_mode and (mods & Qt.KeyboardModifier.ControlModifier)):
             sel = self._find_slot(self.selected_slot_id)
             if sel is not None and not sel.locked:
-                z_fac = 1.06 if delta > 0 else (1.0 / 1.06)
-                sel.inner_zoom = round(max(0.1, min(8.0, sel.inner_zoom * z_fac)), 3)
-                self.invalidate_render_cache(sel.id)
-                self.slot_modified.emit(sel.id)
-                self.update()
-                return
+                target = self.get_framing_target(sel)
+                if target is not None:
+                    z_fac = 1.06 if delta > 0 else (1.0 / 1.06)
+                    target.inner_zoom = round(max(0.05, min(8.0, target.inner_zoom * z_fac)), 3)
+                    self.invalidate_render_cache(sel.id)
+                    self.slot_modified.emit(sel.id)
+                    self.update()
+                    return
 
         factor = 1.12 if delta > 0 else 1.0 / 1.12
         mouse_pos = event.position()
@@ -1238,10 +1323,12 @@ class ArtStudioCanvas(QWidget):
                 step = 10.0 if (mods & Qt.KeyboardModifier.ShiftModifier) else 1.0
                 dx, dy = arrow_map[event.key()][0] * step, arrow_map[event.key()][1] * step
                 if (mods & Qt.KeyboardModifier.AltModifier) or self.tool_mode == "pan_inner" or not self.edit_mode:
-                    if self.edit_mode:
-                        self.push_undo()
-                    sel.inner_offset_x = round(sel.inner_offset_x + dx, 1)
-                    sel.inner_offset_y = round(sel.inner_offset_y + dy, 1)
+                    target = self.get_framing_target(sel)
+                    if target is not None:
+                        if self.edit_mode:
+                            self.push_undo()
+                        target.inner_offset_x = round(target.inner_offset_x + dx, 1)
+                        target.inner_offset_y = round(target.inner_offset_y + dy, 1)
                 elif self.edit_mode:
                     self.push_undo()
                     if sel.shape != "disc" and self.selected_corner_indices:
@@ -1276,28 +1363,31 @@ class ArtStudioCanvas(QWidget):
         event.ignore()
 
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
-        for url in event.mimeData().urls():
-            path = url.toLocalFile()
-            if os.path.splitext(path)[1].lower() not in _IMAGE_EXTS:
-                continue
-            canvas_pt = self.view_to_canvas(event.position())
-            target_slot = self._hit_test_slot_body(canvas_pt) or self._find_slot(self.selected_slot_id)
-            if target_slot is not None and target_slot.shape != "text":
-                if self.edit_mode:
-                    self.push_undo()
-                    if target_slot.shape == "sticker":
-                        target_slot.sticker_image_path = path
-                    else:
-                        target_slot.sample_image_path = path
-                else:
-                    if target_slot.is_media_zone:
-                        self.slot_image_overrides[target_slot.id] = path
-                self.selected_slot_id = target_slot.id
-                self.invalidate_render_cache(target_slot.id)
-                self.slot_selected.emit(target_slot.id)
-                self.image_dropped_on_slot.emit(target_slot.id, path)
-                self.update()
-            elif self.edit_mode:
-                self.template_image_dropped.emit(path)
-            event.acceptProposedAction()
+        paths = [
+            url.toLocalFile()
+            for url in event.mimeData().urls()
+            if os.path.splitext(url.toLocalFile())[1].lower() in _IMAGE_EXTS
+        ]
+        if not paths:
             return
+        canvas_pt = self.view_to_canvas(event.position())
+        target_slot = self._hit_test_slot_body(canvas_pt) or self._find_slot(self.selected_slot_id)
+        if target_slot is not None and target_slot.shape != "text":
+            if self.edit_mode:
+                self.push_undo()
+                if target_slot.shape == "sticker":
+                    target_slot.sticker_image_path = paths[0]
+                else:
+                    target_slot.sample_image_path = paths[0]
+            else:
+                if target_slot.is_media_zone:
+                    for p in paths:
+                        self.add_sub_image_to_slot(target_slot, p)
+            self.selected_slot_id = target_slot.id
+            self.invalidate_render_cache(target_slot.id)
+            self.slot_selected.emit(target_slot.id)
+            self.image_dropped_on_slot.emit(target_slot.id, paths[-1])
+            self.update()
+        elif self.edit_mode:
+            self.template_image_dropped.emit(paths[0])
+        event.acceptProposedAction()

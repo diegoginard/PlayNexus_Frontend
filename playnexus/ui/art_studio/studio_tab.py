@@ -4,8 +4,8 @@ Organizada en 2 pestañas independientes:
 1. Crear Template: diseño visual profesional de zonas (vectores N-vértices 3D, discos),
    stickers/overlays ilimitados, texto artístico/dinámico, varita mágica, caja de transformación,
    guías magnéticas, estilos de capa (sombra, trazo, resplandor), ajustes de color/blur y guardado (.pnart).
-2. Generar Media: selección de template guardado, reencuadre interactivo, conexión directa
-   Multi-Zona con Listas de PlayNexus o carpetas sueltas y exportación individual o masiva.
+2. Generar Media: selección de template guardado, reencuadre interactivo y exportación
+   individual o masiva desde carpeta.
 """
 
 from __future__ import annotations
@@ -59,13 +59,13 @@ from playnexus.services.art_studio import (
     VALID_FIT_MODES,
     ArtSlot,
     ArtTemplate,
+    SlotSubImage,
     batch_render_template,
     load_custom_font_family,
     render_template,
     shape_display_name,
 )
-from playnexus.services.library import discover_dynamic_columns_from_games, enrich_game_dict
-from playnexus.services.media import IMAGE_EXTS, clear_media_cache, find_media_file, resolve_game_media
+from playnexus.services.media import clear_media_cache
 from playnexus.ui.art_studio.canvas import ArtStudioCanvas
 
 
@@ -215,6 +215,7 @@ class _BatchWorker(QThread):
         output_dir: str,
         output_ext: str = ".png",
         supersample: int = 2,
+        sub_image_id: str = "",
     ):
         super().__init__()
         self.template = template
@@ -223,6 +224,7 @@ class _BatchWorker(QThread):
         self.output_dir = output_dir
         self.output_ext = output_ext
         self.supersample = supersample
+        self.sub_image_id = sub_image_id
         self.cancel_event = threading.Event()
 
     def run(self) -> None:
@@ -235,6 +237,7 @@ class _BatchWorker(QThread):
             supersample=self.supersample,
             progress_cb=lambda idx, total, stem: self.progress.emit(idx, total, stem),
             cancel_event=self.cancel_event,
+            sub_image_id=self.sub_image_id,
         )
         self.finished_batch.emit(ok, err)
 
@@ -250,21 +253,16 @@ class ArtStudioWidget(QWidget):
         self._batch_worker: Optional[_BatchWorker] = None
         self._current_pnart_path: Optional[Path] = None
 
-        # Estado de Generar Media con Listas de PlayNexus
-        self._gen_list_row: Optional[dict[str, Any]] = None
-        self._gen_list_games: list[dict[str, Any]] = []
-        self._gen_zone_combos: dict[str, QComboBox] = {}
-        self._gen_zone_custom_dirs: dict[str, str] = {}
-
         self._build_ui()
         self.canvas.set_template(ArtTemplate(name="", slots=[]))
+        self.gen_canvas.set_template(ArtTemplate(name="", slots=[]))
         self.refresh_templates_list()
         self.tpl_list.blockSignals(True)
         self.tpl_list.clearSelection()
         self.tpl_list.setCurrentItem(None)
         self.tpl_list.blockSignals(False)
-        self._refresh_playnexus_lists()
         self._sync_ui_from_template()
+        self._sync_gen_inspector()
         self._set_template_editable(False)
 
     def _build_ui(self) -> None:
@@ -273,7 +271,6 @@ class ArtStudioWidget(QWidget):
         root.setSpacing(6)
 
         self.studio_tabs = QTabWidget(self)
-        self.studio_tabs.currentChanged.connect(self._on_main_studio_tab_changed)
         root.addWidget(self.studio_tabs, 1)
 
         self.studio_tabs.addTab(
@@ -286,10 +283,6 @@ class ArtStudioWidget(QWidget):
         )
 
         self._sync_ui_from_template()
-
-    def _on_main_studio_tab_changed(self, idx: int) -> None:
-        if idx == 1:
-            self._refresh_playnexus_lists()
 
     # ------------------------------------------------------------------
     # Pestaña 1: Crear Template
@@ -1073,7 +1066,7 @@ class ArtStudioWidget(QWidget):
         return page
 
     # ------------------------------------------------------------------
-    # Pestaña 2: Generar Media (Individual + Lote Multi-Zona con Listas PlayNexus)
+    # Pestaña 2: Generar Media (Individual + Lote)
     # ------------------------------------------------------------------
     def _build_generate_tab(self) -> QWidget:
         tab = QWidget()
@@ -1096,7 +1089,7 @@ class ArtStudioWidget(QWidget):
         self.gen_tpl_list.itemClicked.connect(self._on_gen_select_template)
         left_lay.addWidget(self.gen_tpl_list, 1)
 
-        # Centro: Vista previa interactiva + Selector de Juego en vivo
+        # Centro: Vista previa interactiva
         center = QWidget()
         center.setMinimumWidth(260)
         center_lay = QVBoxLayout(center)
@@ -1115,20 +1108,12 @@ class ArtStudioWidget(QWidget):
         for w in (btn_z_out, btn_fit, btn_z_in):
             tb.addWidget(w)
 
-        self.lbl_gen_preview_game = QLabel(tr("art_studio.gen.preview_game", "🎮 Preview Game:"))
-        self.cb_gen_preview_game = QComboBox()
-        self.cb_gen_preview_game.setMinimumWidth(190)
-        self.cb_gen_preview_game.setEditable(True)
-        self.cb_gen_preview_game.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.cb_gen_preview_game.currentIndexChanged.connect(self._on_gen_preview_game_changed)
-        tb.addWidget(self.lbl_gen_preview_game)
-        tb.addWidget(self.cb_gen_preview_game)
         center_lay.addLayout(tb)
 
         self.gen_canvas = ArtStudioCanvas()
         self.gen_canvas.edit_mode = False
         self.gen_canvas.slot_selected.connect(lambda _: self._sync_gen_inspector())
-        self.gen_canvas.slot_modified.connect(lambda _: self._sync_gen_inspector())
+        self.gen_canvas.slot_modified.connect(lambda _: self._sync_gen_subimg_controls())
         self.gen_canvas.image_dropped_on_slot.connect(lambda *_: self._sync_gen_inspector())
         center_lay.addWidget(self.gen_canvas, 1)
 
@@ -1138,55 +1123,69 @@ class ArtStudioWidget(QWidget):
         lbl_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         center_lay.addWidget(lbl_hint)
 
-        # Derecha: Origen (Lista PlayNexus vs Carpeta), Mapeo Multi-Zona, Reencuadre y Exportación
+        # Derecha: Reencuadre Multi-Imagen por Vector y Exportación
         right_scroll = QScrollArea()
         right_scroll.setWidgetResizable(True)
         right_scroll.setFrameShape(QFrame.Shape.NoFrame)
         right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        right_scroll.setMinimumWidth(315)
+        right_scroll.setMinimumWidth(320)
 
         right = QWidget()
         right_lay = QVBoxLayout(right)
         right_lay.setContentsMargins(4, 4, 8, 8)
         right_lay.setSpacing(8)
 
-        # 1. Origen y Mapeo Multi-Zona
-        grp_src = QGroupBox(tr("art_studio.gen.grp_source", "1. Data Source & Zone Mapping"))
-        src_lay = QVBoxLayout(grp_src)
-        src_lay.setSpacing(6)
-
-        self.cb_gen_source_mode = QComboBox()
-        self.cb_gen_source_mode.addItem(tr("art_studio.gen.mode_list", "🗂 PlayNexus Game List (Multi-Zone)"), "list")
-        self.cb_gen_source_mode.addItem(tr("art_studio.gen.mode_folder", "📁 Loose Images Folder / Single"), "folder")
-        self.cb_gen_source_mode.currentIndexChanged.connect(self._on_gen_source_mode_changed)
-        src_lay.addWidget(self.cb_gen_source_mode)
-
-        self.gen_list_host = QWidget()
-        gl_lay = QVBoxLayout(self.gen_list_host)
-        gl_lay.setContentsMargins(0, 0, 0, 0)
-        gl_lay.setSpacing(5)
-
-        row_glist = QHBoxLayout()
-        row_glist.addWidget(QLabel(tr("art_studio.gen.lbl_list", "List:")))
-        self.cb_gen_list = QComboBox()
-        self.cb_gen_list.currentIndexChanged.connect(self._on_gen_list_changed)
-        row_glist.addWidget(self.cb_gen_list, 1)
-        gl_lay.addLayout(row_glist)
-
-        self.gen_zone_map_box = QGroupBox(tr("art_studio.gen.grp_zone_map", "Media Source per Zone"))
-        self.gen_zone_map_form = QFormLayout(self.gen_zone_map_box)
-        self.gen_zone_map_form.setSpacing(4)
-        gl_lay.addWidget(self.gen_zone_map_box)
-        src_lay.addWidget(self.gen_list_host)
-        right_lay.addWidget(grp_src)
-
-        # 2. Reencuadre de la Zona Seleccionada
-        grp_gen_slots = QGroupBox(tr("art_studio.gen.grp_framing", "2. Active Zone Framing"))
+        # 1. Reencuadre y Pila de Imágenes de la Zona Seleccionada
+        grp_gen_slots = QGroupBox(tr("art_studio.gen.grp_framing", "1. Active Zone Framing"))
         gen_slots_lay = QVBoxLayout(grp_gen_slots)
+        gen_slots_lay.setSpacing(6)
+
+        lbl_zones = QLabel(tr("art_studio.gen.lbl_zones", "Template Zones:"))
+        lbl_zones.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: bold;")
+        gen_slots_lay.addWidget(lbl_zones)
+
         self.gen_slot_list = QListWidget()
-        self.gen_slot_list.setMaximumHeight(110)
+        self.gen_slot_list.setMaximumHeight(82)
         self.gen_slot_list.currentRowChanged.connect(self._on_gen_slot_row_changed)
         gen_slots_lay.addWidget(self.gen_slot_list)
+
+        lbl_stack = QLabel(tr("art_studio.gen.lbl_zone_imgs", "Images in Zone (Top = Front):"))
+        lbl_stack.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: bold;")
+        gen_slots_lay.addWidget(lbl_stack)
+
+        row_sub_btns = QHBoxLayout()
+        row_sub_btns.setSpacing(4)
+        self.btn_gen_add_img = QPushButton(tr("art_studio.gen.btn_add_subimg", "＋ Add Image..."))
+        self.btn_gen_add_img.setToolTip(tr("art_studio.gen.tip_add_subimg", "Overlay a new image inside this same vector/disc"))
+        self.btn_gen_add_img.clicked.connect(self._on_gen_add_sub_images)
+
+        self.btn_gen_replace_img = QPushButton(tr("art_studio.gen.btn_replace_subimg", "🔄 Replace..."))
+        self.btn_gen_replace_img.setToolTip(tr("art_studio.gen.tip_replace_subimg", "Replace only the selected image in this zone"))
+        self.btn_gen_replace_img.clicked.connect(self._on_gen_replace_sub_image)
+
+        self.btn_gen_sub_up = QPushButton("▲")
+        self.btn_gen_sub_up.setFixedWidth(28)
+        self.btn_gen_sub_up.setStyleSheet("padding: 2px 0px;")
+        self.btn_gen_sub_up.setToolTip(tr("art_studio.gen.tip_sub_up", "Move image forward (on top)"))
+        self.btn_gen_sub_up.clicked.connect(lambda: self._move_gen_sub_image(-1))
+
+        self.btn_gen_sub_down = QPushButton("▼")
+        self.btn_gen_sub_down.setFixedWidth(28)
+        self.btn_gen_sub_down.setStyleSheet("padding: 2px 0px;")
+        self.btn_gen_sub_down.setToolTip(tr("art_studio.gen.tip_sub_down", "Move image backward (underneath)"))
+        self.btn_gen_sub_down.clicked.connect(lambda: self._move_gen_sub_image(1))
+
+        row_sub_btns.addWidget(self.btn_gen_add_img, 1)
+        row_sub_btns.addWidget(self.btn_gen_replace_img, 1)
+        row_sub_btns.addWidget(self.btn_gen_sub_up)
+        row_sub_btns.addWidget(self.btn_gen_sub_down)
+        gen_slots_lay.addLayout(row_sub_btns)
+
+        self.gen_subimg_list = QListWidget()
+        self.gen_subimg_list.setMinimumHeight(88)
+        self.gen_subimg_list.setMaximumHeight(136)
+        self.gen_subimg_list.currentRowChanged.connect(self._on_gen_subimg_row_changed)
+        gen_slots_lay.addWidget(self.gen_subimg_list)
 
         form_fit = QFormLayout()
         form_fit.setSpacing(4)
@@ -1194,8 +1193,21 @@ class ArtStudioWidget(QWidget):
         self.cb_gen_fit.addItems(list(VALID_FIT_MODES))
         self.cb_gen_fit.currentTextChanged.connect(self._apply_gen_props)
 
+        row_gblend = QHBoxLayout()
+        self.cb_gen_blend = QComboBox()
+        self.cb_gen_blend.addItems(list(VALID_BLEND_MODES))
+        self.cb_gen_blend.currentTextChanged.connect(self._apply_gen_props)
+        self.sp_gen_opacity = QDoubleSpinBox()
+        self.sp_gen_opacity.setRange(0.0, 1.0)
+        self.sp_gen_opacity.setSingleStep(0.05)
+        self.sp_gen_opacity.setDecimals(2)
+        self.sp_gen_opacity.setValue(1.0)
+        self.sp_gen_opacity.valueChanged.connect(self._apply_gen_props)
+        row_gblend.addWidget(self.cb_gen_blend, 1)
+        row_gblend.addWidget(self.sp_gen_opacity)
+
         self.sp_gen_zoom = QDoubleSpinBox()
-        self.sp_gen_zoom.setRange(0.1, 8.0)
+        self.sp_gen_zoom.setRange(0.05, 8.0)
         self.sp_gen_zoom.setSingleStep(0.05)
         self.sp_gen_zoom.setValue(1.0)
         self.sp_gen_zoom.setSuffix("×")
@@ -1214,29 +1226,44 @@ class ArtStudioWidget(QWidget):
         row_goff.addWidget(self.sp_gen_off_y, 1)
 
         row_grot = QHBoxLayout()
+        row_grot.setSpacing(3)
         self.sp_gen_irot = QDoubleSpinBox()
         self.sp_gen_irot.setRange(-180.0, 180.0)
         self.sp_gen_irot.setDecimals(1)
         self.sp_gen_irot.setSuffix("°")
         self.sp_gen_irot.valueChanged.connect(self._apply_gen_props)
-        btn_gen_center = QPushButton(tr("art_studio.btn_reset_inner", "↺ Center"))
-        btn_gen_center.clicked.connect(self._on_reset_gen_framing)
+
+        self.btn_gen_fliph = QPushButton("↔")
+        self.btn_gen_fliph.setCheckable(True)
+        self.btn_gen_fliph.setFixedWidth(28)
+        self.btn_gen_fliph.setStyleSheet("padding: 2px 0px;")
+        self.btn_gen_fliph.setToolTip(tr("art_studio.tip_flip_h", "Flip Horizontal"))
+        self.btn_gen_fliph.toggled.connect(self._apply_gen_props)
+
+        self.btn_gen_flipv = QPushButton("↕")
+        self.btn_gen_flipv.setCheckable(True)
+        self.btn_gen_flipv.setFixedWidth(28)
+        self.btn_gen_flipv.setStyleSheet("padding: 2px 0px;")
+        self.btn_gen_flipv.setToolTip(tr("art_studio.tip_flip_v", "Flip Vertical"))
+        self.btn_gen_flipv.toggled.connect(self._apply_gen_props)
+
+        self.btn_gen_center = QPushButton(tr("art_studio.btn_reset_inner", "↺ Center"))
+        self.btn_gen_center.clicked.connect(self._on_reset_gen_framing)
         row_grot.addWidget(self.sp_gen_irot, 1)
-        row_grot.addWidget(btn_gen_center)
+        row_grot.addWidget(self.btn_gen_fliph)
+        row_grot.addWidget(self.btn_gen_flipv)
+        row_grot.addWidget(self.btn_gen_center)
 
         form_fit.addRow(tr("art_studio.gen.lbl_fit", "Fit mode:"), self.cb_gen_fit)
+        form_fit.addRow(tr("art_studio.lbl_blend_op", "Blend / Op.:"), row_gblend)
         form_fit.addRow(tr("art_studio.gen.lbl_zoom", "Inner zoom:"), self.sp_gen_zoom)
         form_fit.addRow(tr("art_studio.lbl_offset_xy", "Offset X / Y:"), row_goff)
         form_fit.addRow(tr("art_studio.lbl_inner_rot", "Inner Rot.:"), row_grot)
         gen_slots_lay.addLayout(form_fit)
-
-        btn_load = QPushButton(tr("art_studio.gen.btn_load_img", "🖼️ Load Custom Image into Zone..."))
-        btn_load.clicked.connect(lambda: self._on_load_slot_image(self.gen_canvas))
-        gen_slots_lay.addWidget(btn_load)
         right_lay.addWidget(grp_gen_slots)
 
-        # 3. Exportación y Calidad
-        grp_exp = QGroupBox(tr("art_studio.gen.grp_export", "3. Output & Batch Export"))
+        # 2. Exportación y Calidad
+        grp_exp = QGroupBox(tr("art_studio.gen.grp_export", "2. Output & Batch Export"))
         exp_lay = QVBoxLayout(grp_exp)
         exp_form = QFormLayout()
         exp_form.setSpacing(4)
@@ -1251,9 +1278,6 @@ class ArtStudioWidget(QWidget):
         self.cb_gen_ss.addItem(tr("art_studio.gen.ss_2x", "2× High Quality (Fast)"), 2)
         self.cb_gen_ss.addItem(tr("art_studio.gen.ss_4x", "4× Ultra Supersampling"), 4)
         exp_form.addRow(tr("art_studio.gen.lbl_quality", "Quality:"), self.cb_gen_ss)
-
-        self.cb_gen_dest_target = QComboBox()
-        exp_form.addRow(tr("art_studio.gen.lbl_dest", "Destination:"), self.cb_gen_dest_target)
 
         self.chk_gen_autotrim = QCheckBox(tr("art_studio.chk_auto_trim", "✂️ Auto-Trim transparent margins on export"))
         exp_form.addRow("", self.chk_gen_autotrim)
@@ -1751,10 +1775,26 @@ class ArtStudioWidget(QWidget):
         if path and os.path.isfile(path):
             try:
                 tpl = ArtTemplate.load_json(path)
+                for s in tpl.slots:
+                    if s.is_media_zone and not s.sub_images and s.sample_image_path and os.path.isfile(s.sample_image_path):
+                        s.sub_images.append(
+                            SlotSubImage(
+                                name=Path(s.sample_image_path).name,
+                                image_path=s.sample_image_path,
+                                visible=True,
+                                opacity=1.0,
+                                blend_mode="normal",
+                                fit_mode=s.fit_mode,
+                                inner_zoom=float(s.inner_zoom),
+                                inner_offset_x=float(s.inner_offset_x),
+                                inner_offset_y=float(s.inner_offset_y),
+                                inner_rotation=float(s.inner_rotation),
+                                flip_h=bool(s.flip_h),
+                                flip_v=bool(s.flip_v),
+                            )
+                        )
                 self.gen_canvas.set_template(tpl)
                 self.chk_gen_autotrim.setChecked(bool(tpl.auto_trim))
-                self._rebuild_gen_zone_mappings()
-                self._apply_gen_preview_for_current_game()
                 self._sync_gen_inspector()
             except Exception as exc:
                 QMessageBox.warning(
@@ -1965,7 +2005,10 @@ class ArtStudioWidget(QWidget):
                 self._mark_dirty()
                 self._sync_ui_from_template()
             else:
-                target_canvas.slot_image_overrides[slot.id] = path
+                if slot.is_media_zone:
+                    target_canvas.add_sub_image_to_slot(slot, path)
+                else:
+                    target_canvas.slot_image_overrides[slot.id] = path
                 self._sync_gen_inspector()
             target_canvas.invalidate_render_cache(slot.id)
             target_canvas.update()
@@ -2671,189 +2714,109 @@ class ArtStudioWidget(QWidget):
         self.canvas.update()
 
     # ------------------------------------------------------------------
-    # Generar Media: Listas de PlayNexus, Mapeo Multi-Zona y Exportación
+    # Generar Media: Pila Multi-Imagen por Vector y Exportación
     # ------------------------------------------------------------------
-    def _refresh_playnexus_lists(self) -> None:
-        if not hasattr(self, "cb_gen_list"):
+    def _on_gen_add_sub_images(self) -> None:
+        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+        if slot is None or not slot.is_media_zone:
             return
-        cur_id = self.cb_gen_list.currentData()
-        self.cb_gen_list.blockSignals(True)
-        self.cb_gen_list.clear()
-        lists = []
-        if self.db:
-            try:
-                lists = [dict(r) for r in self.db.get_lists(with_counts=True) if dict(r).get("list_type") != "menu"]
-            except Exception:
-                lists = []
-        for l in lists:
-            self.cb_gen_list.addItem(f"🗂 {l.get('name', 'List')} ({l.get('game_count', 0)})", l.get("id"))
-        self.cb_gen_list.blockSignals(False)
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            tr("art_studio.gen.dlg_add_subimg", "Select Image(s) to Add into Vector"),
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if not paths:
+            return
+        for p in paths:
+            if p and os.path.isfile(p):
+                self.gen_canvas.add_sub_image_to_slot(slot, p)
+        self.gen_canvas.invalidate_render_cache(slot.id)
+        self._sync_gen_inspector()
+        self.gen_canvas.update()
 
-        if self.cb_gen_list.count() > 0:
-            idx = self.cb_gen_list.findData(cur_id)
-            self.cb_gen_list.setCurrentIndex(idx if idx >= 0 else 0)
-            self._on_gen_list_changed(self.cb_gen_list.currentIndex())
+    def _on_gen_replace_sub_image(self) -> None:
+        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+        if slot is None or not slot.is_media_zone:
+            return
+        active_sub = self.gen_canvas.get_active_sub_image(slot)
+        if active_sub is None:
+            self._on_gen_add_sub_images()
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("art_studio.dlg.pick_zone_img", "Select Image for Layer"),
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if not path or not os.path.isfile(path):
+            return
+        active_sub.image_path = path
+        active_sub.name = Path(path).name
+        self.gen_canvas.invalidate_render_cache(slot.id)
+        self._sync_gen_inspector()
+        self.gen_canvas.update()
+
+    def _on_gen_subimg_row_changed(self, row: int) -> None:
+        if self._syncing_ui or row < 0:
+            return
+        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+        if slot is None or not slot.is_media_zone:
+            return
+        it = self.gen_subimg_list.item(row)
+        if it is None:
+            return
+        sub_id = str(it.data(Qt.ItemDataRole.UserRole) or "")
+        if sub_id:
+            self.gen_canvas.set_active_sub_image(slot.id, sub_id)
+            self._sync_gen_subimg_controls()
+
+    def _toggle_gen_sub_image_visibility(self, sub_id: str, visible: bool) -> None:
+        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+        if slot is None:
+            return
+        for sub in slot.sub_images:
+            if sub.id == sub_id:
+                sub.visible = bool(visible)
+                break
+        self.gen_canvas.invalidate_render_cache(slot.id)
+        self._sync_gen_inspector()
+        self.gen_canvas.update()
+
+    def _delete_gen_sub_image(self, sub_id: str) -> None:
+        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+        if slot is None:
+            return
+        slot.sub_images = [s for s in slot.sub_images if s.id != sub_id]
+        if slot.sub_images:
+            if self.gen_canvas.selected_sub_image_by_slot.get(slot.id) == sub_id:
+                self.gen_canvas.selected_sub_image_by_slot[slot.id] = slot.sub_images[-1].id
         else:
-            self.cb_gen_source_mode.setCurrentIndex(1)
-            self._on_gen_source_mode_changed(1)
+            self.gen_canvas.selected_sub_image_by_slot.pop(slot.id, None)
+        self.gen_canvas.invalidate_render_cache(slot.id)
+        self._sync_gen_inspector()
+        self.gen_canvas.update()
 
-    def _on_gen_source_mode_changed(self, _idx: int = 0) -> None:
-        is_list = (self.cb_gen_source_mode.currentData() == "list")
-        self.gen_list_host.setVisible(is_list)
-        self.lbl_gen_preview_game.setVisible(is_list)
-        self.cb_gen_preview_game.setVisible(is_list)
-        self._rebuild_gen_dest_targets()
-        if is_list:
-            self._apply_gen_preview_for_current_game()
-        else:
-            self.gen_canvas.preview_game_context = None
-            self.gen_canvas.invalidate_render_cache()
-            self.gen_canvas.update()
-
-    def _on_gen_list_changed(self, idx: int) -> None:
-        list_id = self.cb_gen_list.itemData(idx)
-        self._gen_list_row = None
-        self._gen_list_games = []
-        if self.db and list_id:
-            try:
-                rl = self.db.get_list(list_id)
-                if rl:
-                    self._gen_list_row = dict(rl)
-                rows = self.db.get_games(list_id, enriched=True)
-                self._gen_list_games = [enrich_game_dict(dict(r)) for r in rows]
-            except Exception:
-                pass
-
-        # Refrescar variables dinámicas descubiertas en el combo de Texto de Crear Template
-        self._refresh_dynamic_text_vars_from_games(self._gen_list_games)
-
-        self.cb_gen_preview_game.blockSignals(True)
-        self.cb_gen_preview_game.clear()
-        for g in self._gen_list_games:
-            title = g.get("title") or g.get("rom_name") or "Game"
-            yr = g.get("year") or ""
-            self.cb_gen_preview_game.addItem(f"{title} ({yr})" if yr else title, g)
-        if self.cb_gen_preview_game.completer():
-            self.cb_gen_preview_game.completer().setFilterMode(Qt.MatchFlag.MatchContains)
-        self.cb_gen_preview_game.blockSignals(False)
-
-        self._rebuild_gen_dest_targets()
-        self._apply_gen_preview_for_current_game()
-
-    def _refresh_dynamic_text_vars_from_games(self, games: list[dict[str, Any]]) -> None:
-        if not hasattr(self, "cb_text_vars"):
+    def _move_gen_sub_image(self, direction: int) -> None:
+        """Reordena la sub-imagen activa en la lista visual (`-1` = subir/encima, `+1` = bajar/debajo)."""
+        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+        if slot is None or len(slot.sub_images) < 2:
             return
-        extra = discover_dynamic_columns_from_games(games or [])
-        existing = {self.cb_text_vars.itemData(i) for i in range(self.cb_text_vars.count())}
-        for col in extra:
-            tok = f"{{{col}}}"
-            if tok not in existing:
-                self.cb_text_vars.addItem(f"✨ {tok}", tok)
-
-    def _rebuild_gen_dest_targets(self) -> None:
-        if not hasattr(self, "cb_gen_dest_target"):
+        active_sub = self.gen_canvas.get_active_sub_image(slot)
+        if active_sub is None:
             return
-        self.cb_gen_dest_target.clear()
-        self.cb_gen_dest_target.addItem(tr("art_studio.gen.dest_ask", "📁 Ask output folder when exporting…"), "")
-        if self.cb_gen_source_mode.currentData() == "list" and self._gen_list_row:
-            lr = self._gen_list_row
-            for col_key, label in (
-                ("boxart_path", "Boxart"),
-                ("cartart_path", "Cartart / Disc"),
-                ("wheel_path", "Wheel"),
-                ("flyer_path", "Flyer"),
-                ("marquee_path", "Marquee"),
-                ("cabinet_path", "Cabinet"),
-            ):
-                val = str(lr.get(col_key) or "").strip().split(";")[0].strip()
-                if val:
-                    self.cb_gen_dest_target.addItem(f"🗂 {label}: {val}", val)
-
-    def _rebuild_gen_zone_mappings(self) -> None:
-        while self.gen_zone_map_form.rowCount() > 0:
-            self.gen_zone_map_form.removeRow(0)
-        self._gen_zone_combos.clear()
-        self._gen_zone_custom_dirs.clear()
-
-        media_slots = [s for s in self.gen_canvas.template.slots if s.is_media_zone]
-        for idx, slot in enumerate(media_slots):
-            cb = QComboBox()
-            for bkey, i18n_k, fb in _MEDIA_BINDING_KEYS[1:]:
-                cb.addItem(tr(i18n_k, fb), bkey)
-            cb.addItem(tr("art_studio.gen.bind_custom_dir", "📁 Custom folder…"), "__custom_dir__")
-            cb.addItem(tr("art_studio.gen.bind_fixed", "📌 Keep fixed image"), "__fixed__")
-
-            default_bind = slot.media_binding or ("boxart" if idx == 0 else "wheel")
-            b_idx = cb.findData(default_bind)
-            cb.setCurrentIndex(b_idx if b_idx >= 0 else 0)
-            cb.currentIndexChanged.connect(lambda _i, sid=slot.id, c=cb: self._on_gen_zone_combo_changed(sid, c))
-            self._gen_zone_combos[slot.id] = cb
-            self.gen_zone_map_form.addRow(f"{slot.name}:", cb)
-
-    def _on_gen_zone_combo_changed(self, slot_id: str, combo: QComboBox) -> None:
-        val = str(combo.currentData() or "")
-        if val == "__custom_dir__":
-            d = QFileDialog.getExistingDirectory(
-                self,
-                tr("art_studio.gen.pick_custom_src", "Select Source Images Folder for Zone"),
-            )
-            if d:
-                self._gen_zone_custom_dirs[slot_id] = d
-                combo.setToolTip(d)
-            else:
-                combo.setCurrentIndex(0)
-        self._apply_gen_preview_for_current_game()
-
-    def _resolve_slot_map_for_game(self, game: dict[str, Any]) -> dict[str, str]:
-        media = resolve_game_media(game)
-        stem = str(game.get("rom_name") or Path(str(game.get("rom_path") or "")).stem or game.get("title") or "").strip()
-        title = str(game.get("title") or "").strip()
-        slot_map: dict[str, str] = {}
-
-        for slot in self.gen_canvas.template.slots:
-            if not slot.is_media_zone:
-                continue
-            cb = self._gen_zone_combos.get(slot.id)
-            bind = str(cb.currentData() if cb else (slot.media_binding or "boxart"))
-            if bind == "__fixed__":
-                if slot.sample_image_path and os.path.isfile(slot.sample_image_path):
-                    slot_map[slot.id] = slot.sample_image_path
-                continue
-            if bind == "__custom_dir__":
-                cdir = self._gen_zone_custom_dirs.get(slot.id, "")
-                if cdir:
-                    hit = find_media_file(cdir, stem, IMAGE_EXTS) or find_media_file(cdir, title, IMAGE_EXTS)
-                    if hit and os.path.isfile(hit):
-                        slot_map[slot.id] = hit
-                continue
-
-            cand = media.get(bind)
-            if not cand and bind == "titles":
-                # Resolver carpeta titles si está bajo media_path
-                mroot = str(game.get("media_path") or (self._gen_list_row or {}).get("media_path") or "").strip()
-                if mroot:
-                    tdir = os.path.join(mroot.split(";")[0], "titles")
-                    cand = find_media_file(tdir, stem, IMAGE_EXTS) or find_media_file(tdir, title, IMAGE_EXTS)
-            if cand and os.path.isfile(str(cand)) and Path(str(cand)).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
-                slot_map[slot.id] = str(cand)
-        return slot_map
-
-    def _on_gen_preview_game_changed(self, _idx: int = 0) -> None:
-        self._apply_gen_preview_for_current_game()
-
-    def _apply_gen_preview_for_current_game(self) -> None:
-        if self.cb_gen_source_mode.currentData() != "list":
+        try:
+            idx = next(i for i, s in enumerate(slot.sub_images) if s.id == active_sub.id)
+        except StopIteration:
             return
-        game = self.cb_gen_preview_game.currentData()
-        if not isinstance(game, dict):
-            self.gen_canvas.preview_game_context = None
-            self.gen_canvas.slot_image_overrides.clear()
-            self.gen_canvas.invalidate_render_cache()
-            self.gen_canvas.update()
+        # En slot.sub_images: mayor índice = más arriba/encima; en la lista visual: fila 0 = encima
+        new_idx = idx - direction
+        if new_idx < 0 or new_idx >= len(slot.sub_images):
             return
-        self.gen_canvas.preview_game_context = game
-        self.gen_canvas.slot_image_overrides = self._resolve_slot_map_for_game(game)
-        self.gen_canvas.invalidate_render_cache()
+        slot.sub_images[idx], slot.sub_images[new_idx] = slot.sub_images[new_idx], slot.sub_images[idx]
+        self.gen_canvas.set_active_sub_image(slot.id, active_sub.id)
+        self.gen_canvas.invalidate_render_cache(slot.id)
+        self._sync_gen_inspector()
         self.gen_canvas.update()
 
     def _sync_gen_inspector(self) -> None:
@@ -2866,23 +2829,116 @@ class ArtStudioWidget(QWidget):
 
             sel_row = -1
             for i, s in enumerate(media_slots):
-                self.gen_slot_list.addItem(f"{s.name} ({shape_display_name(s.shape)})")
+                cnt = len(s.sub_images)
+                badge = f" [{cnt}]" if cnt > 0 else ""
+                self.gen_slot_list.addItem(f"{s.name} ({shape_display_name(s.shape)}){badge}")
                 if s.id == self.gen_canvas.selected_slot_id:
                     sel_row = i
             if sel_row >= 0:
                 self.gen_slot_list.setCurrentRow(sel_row)
 
             slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
-            enabled = slot is not None and slot.is_media_zone
-            for w in (self.cb_gen_fit, self.sp_gen_zoom, self.sp_gen_off_x, self.sp_gen_off_y, self.sp_gen_irot):
-                w.setEnabled(enabled)
-            if not enabled or slot is None:
+            self.gen_subimg_list.clear()
+            if slot is not None and slot.is_media_zone:
+                active_sub = self.gen_canvas.get_active_sub_image(slot)
+                active_sub_id = active_sub.id if active_sub is not None else ""
+                sel_sub_row = -1
+                # Mostrar de encima (último en sub_images) hacia abajo (primero en sub_images)
+                visual_subs = list(reversed(slot.sub_images))
+                total_subs = len(visual_subs)
+                for row_idx, sub in enumerate(visual_subs):
+                    order_num = total_subs - row_idx
+                    it = QListWidgetItem()
+                    it.setData(Qt.ItemDataRole.UserRole, sub.id)
+                    it.setToolTip(sub.image_path)
+                    self.gen_subimg_list.addItem(it)
+
+                    row_w = QWidget()
+                    row_w.setMinimumHeight(28)
+                    row_l = QHBoxLayout(row_w)
+                    row_l.setContentsMargins(4, 2, 4, 2)
+                    row_l.setSpacing(4)
+
+                    btn_vis = QPushButton("👁" if sub.visible else "🚫")
+                    btn_vis.setCheckable(True)
+                    btn_vis.setChecked(sub.visible)
+                    btn_vis.setFixedSize(24, 22)
+                    btn_vis.setStyleSheet("padding: 0px; font-size: 11px;")
+                    btn_vis.toggled.connect(lambda checked, sid=sub.id: self._toggle_gen_sub_image_visibility(sid, checked))
+                    row_l.addWidget(btn_vis)
+
+                    disp_name = sub.name or Path(sub.image_path).name or f"Img {order_num}"
+                    lbl_name = QLabel(f"#{order_num} · {disp_name}")
+                    lbl_name.setStyleSheet("font-size: 11px;" + ("" if sub.visible else " color: #64748b;"))
+                    lbl_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                    lbl_name.setToolTip(sub.image_path)
+                    row_l.addWidget(lbl_name, 1)
+
+                    btn_del = QPushButton("🗑")
+                    btn_del.setFixedSize(24, 22)
+                    btn_del.setStyleSheet("padding: 0px; font-size: 11px;")
+                    btn_del.setToolTip(tr("art_studio.gen.tip_del_subimg", "Remove this image from zone"))
+                    btn_del.clicked.connect(lambda _=False, sid=sub.id: self._delete_gen_sub_image(sid))
+                    row_l.addWidget(btn_del)
+
+                    it.setSizeHint(QSize(0, 30))
+                    self.gen_subimg_list.setItemWidget(it, row_w)
+                    if sub.id == active_sub_id:
+                        sel_sub_row = row_idx
+
+                if sel_sub_row >= 0:
+                    self.gen_subimg_list.setCurrentRow(sel_sub_row)
+        finally:
+            self._syncing_ui = False
+
+        self._sync_gen_subimg_controls()
+
+    def _sync_gen_subimg_controls(self) -> None:
+        self._syncing_ui = True
+        try:
+            slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+            has_zone = slot is not None and slot.is_media_zone
+            active_sub = self.gen_canvas.get_active_sub_image(slot) if has_zone else None
+            has_sub = active_sub is not None
+            sub_count = len(slot.sub_images) if (has_zone and slot is not None) else 0
+
+            self.btn_gen_add_img.setEnabled(has_zone)
+            self.btn_gen_replace_img.setEnabled(has_sub)
+            can_reorder = has_sub and sub_count >= 2
+            if can_reorder and slot is not None and active_sub is not None:
+                sub_idx = next((i for i, s in enumerate(slot.sub_images) if s.id == active_sub.id), -1)
+                self.btn_gen_sub_up.setEnabled(sub_idx >= 0 and sub_idx < sub_count - 1)
+                self.btn_gen_sub_down.setEnabled(sub_idx > 0)
+            else:
+                self.btn_gen_sub_up.setEnabled(False)
+                self.btn_gen_sub_down.setEnabled(False)
+
+            for w in (
+                self.cb_gen_fit,
+                self.cb_gen_blend,
+                self.sp_gen_opacity,
+                self.sp_gen_zoom,
+                self.sp_gen_off_x,
+                self.sp_gen_off_y,
+                self.sp_gen_irot,
+                self.btn_gen_fliph,
+                self.btn_gen_flipv,
+                self.btn_gen_center,
+            ):
+                w.setEnabled(has_sub)
+
+            if not has_sub or active_sub is None:
                 return
-            self.cb_gen_fit.setCurrentText(slot.fit_mode)
-            self.sp_gen_zoom.setValue(slot.inner_zoom)
-            self.sp_gen_off_x.setValue(slot.inner_offset_x)
-            self.sp_gen_off_y.setValue(slot.inner_offset_y)
-            self.sp_gen_irot.setValue(slot.inner_rotation)
+
+            self.cb_gen_fit.setCurrentText(active_sub.fit_mode)
+            self.cb_gen_blend.setCurrentText(active_sub.blend_mode)
+            self.sp_gen_opacity.setValue(float(active_sub.opacity))
+            self.sp_gen_zoom.setValue(float(active_sub.inner_zoom))
+            self.sp_gen_off_x.setValue(float(active_sub.inner_offset_x))
+            self.sp_gen_off_y.setValue(float(active_sub.inner_offset_y))
+            self.sp_gen_irot.setValue(float(active_sub.inner_rotation))
+            self.btn_gen_fliph.setChecked(bool(active_sub.flip_h))
+            self.btn_gen_flipv.setChecked(bool(active_sub.flip_v))
         finally:
             self._syncing_ui = False
 
@@ -2892,11 +2948,18 @@ class ArtStudioWidget(QWidget):
         slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
         if slot is None:
             return
-        slot.fit_mode = self.cb_gen_fit.currentText()
-        slot.inner_zoom = float(self.sp_gen_zoom.value())
-        slot.inner_offset_x = float(self.sp_gen_off_x.value())
-        slot.inner_offset_y = float(self.sp_gen_off_y.value())
-        slot.inner_rotation = float(self.sp_gen_irot.value())
+        active_sub = self.gen_canvas.get_active_sub_image(slot)
+        if active_sub is None:
+            return
+        active_sub.fit_mode = self.cb_gen_fit.currentText()
+        active_sub.blend_mode = self.cb_gen_blend.currentText()
+        active_sub.opacity = float(self.sp_gen_opacity.value())
+        active_sub.inner_zoom = float(self.sp_gen_zoom.value())
+        active_sub.inner_offset_x = float(self.sp_gen_off_x.value())
+        active_sub.inner_offset_y = float(self.sp_gen_off_y.value())
+        active_sub.inner_rotation = float(self.sp_gen_irot.value())
+        active_sub.flip_h = bool(self.btn_gen_fliph.isChecked())
+        active_sub.flip_v = bool(self.btn_gen_flipv.isChecked())
         self.gen_canvas.invalidate_render_cache(slot.id)
         self.gen_canvas.update()
 
@@ -2904,12 +2967,17 @@ class ArtStudioWidget(QWidget):
         slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
         if slot is None:
             return
-        slot.inner_zoom = 1.0
-        slot.inner_offset_x = 0.0
-        slot.inner_offset_y = 0.0
-        slot.inner_rotation = 0.0
+        active_sub = self.gen_canvas.get_active_sub_image(slot)
+        if active_sub is None:
+            return
+        active_sub.inner_zoom = 1.0
+        active_sub.inner_offset_x = 0.0
+        active_sub.inner_offset_y = 0.0
+        active_sub.inner_rotation = 0.0
+        active_sub.flip_h = False
+        active_sub.flip_v = False
         self.gen_canvas.invalidate_render_cache(slot.id)
-        self._sync_gen_inspector()
+        self._sync_gen_subimg_controls()
         self.gen_canvas.update()
 
     def _on_export_single(self) -> None:
@@ -2918,9 +2986,6 @@ class ArtStudioWidget(QWidget):
         do_trim = self.chk_gen_autotrim.isChecked()
 
         default_stem = self.gen_canvas.template.name or "art"
-        if self.gen_canvas.preview_game_context:
-            g = self.gen_canvas.preview_game_context
-            default_stem = str(g.get("rom_name") or Path(str(g.get("rom_path") or "")).stem or g.get("title") or default_stem)
 
         out_path, _ = QFileDialog.getSaveFileName(
             self,
@@ -2934,7 +2999,6 @@ class ArtStudioWidget(QWidget):
             self.gen_canvas.template,
             self.gen_canvas.slot_image_overrides,
             supersample=ss,
-            game_context=self.gen_canvas.preview_game_context,
             apply_auto_trim=do_trim,
         )
         ext = Path(out_path).suffix.lower()
@@ -2950,69 +3014,35 @@ class ArtStudioWidget(QWidget):
     def _on_batch_generate(self) -> None:
         tpl = self.gen_canvas.template
         media_slots = [s for s in tpl.slots if s.is_media_zone]
-        has_text_layers = any(s.shape == "text" and s.visible for s in tpl.slots)
-        if not media_slots and not has_text_layers:
-            QMessageBox.warning(
-                self,
-                "Art Studio",
-                tr("art_studio.msg.select_tpl_first", "Select a template with at least one dynamic zone or text layer first."),
-            )
+        active_slot_id = self.gen_canvas.selected_slot_id or (media_slots[0].id if media_slots else "")
+        if not active_slot_id:
+            QMessageBox.warning(self, "Art Studio", tr("art_studio.msg.select_tpl_first", "Select a template and zone first."))
             return
 
         ext = str(self.cb_gen_format.currentData() or ".png")
         ss = int(self.cb_gen_ss.currentData() or 2)
         tpl.auto_trim = self.chk_gen_autotrim.isChecked()
-        mode = str(self.cb_gen_source_mode.currentData() or "folder")
 
-        batch_items: list[Any] = []
-        active_slot_id = self.gen_canvas.selected_slot_id or (media_slots[0].id if media_slots else "")
+        src_dir = QFileDialog.getExistingDirectory(
+            self,
+            tr("art_studio.gen.dlg_pick_src_dir", "Folder with source images (e.g. 2D boxart or snaps)"),
+        )
+        if not src_dir:
+            return
+        valid_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        batch_items = [
+            (p.stem, str(p))
+            for p in sorted(Path(src_dir).iterdir())
+            if p.is_file() and p.suffix.lower() in valid_exts
+        ]
+        if not batch_items:
+            QMessageBox.information(self, "Art Studio", tr("art_studio.msg.no_imgs_in_folder", "No images found in the selected folder."))
+            return
 
-        if mode == "list":
-            if not self._gen_list_games:
-                QMessageBox.information(self, "Art Studio", tr("art_studio.msg.empty_list", "The selected PlayNexus list has no games."))
-                return
-            for g in self._gen_list_games:
-                stem = str(g.get("rom_name") or Path(str(g.get("rom_path") or "")).stem or g.get("title") or "").strip()
-                if not stem:
-                    continue
-                smap = self._resolve_slot_map_for_game(g)
-                # Si el template tiene zonas de media pero este juego no tiene ninguna imagen fuente, omitir limpiamente
-                if media_slots and not smap and not any(s.sample_image_path for s in media_slots):
-                    continue
-                batch_items.append({"stem": stem, "slot_images": smap, "game": g})
-            if not batch_items:
-                QMessageBox.information(
-                    self,
-                    "Art Studio",
-                    tr("art_studio.msg.no_matching_media", "No matching source images were found for the games in this list."),
-                )
-                return
-        else:
-            if not active_slot_id:
-                QMessageBox.warning(self, "Art Studio", tr("art_studio.msg.select_tpl_first", "Select a template and zone first."))
-                return
-            src_dir = QFileDialog.getExistingDirectory(
-                self,
-                tr("art_studio.gen.dlg_pick_src_dir", "Folder with source images (e.g. 2D boxart or snaps)"),
-            )
-            if not src_dir:
-                return
-            valid_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-            batch_items = [
-                (p.stem, str(p))
-                for p in sorted(Path(src_dir).iterdir())
-                if p.is_file() and p.suffix.lower() in valid_exts
-            ]
-            if not batch_items:
-                QMessageBox.information(self, "Art Studio", tr("art_studio.msg.no_imgs_in_folder", "No images found in the selected folder."))
-                return
-
-        out_dir = str(self.cb_gen_dest_target.currentData() or "").strip()
-        if not out_dir:
-            out_dir = QFileDialog.getExistingDirectory(
-                self,
-                tr("art_studio.gen.dlg_pick_out_dir", "Output folder for generated artworks"),
-            )
+        out_dir = QFileDialog.getExistingDirectory(
+            self,
+            tr("art_studio.gen.dlg_pick_out_dir", "Output folder for generated artworks"),
+        )
         if not out_dir:
             return
 
@@ -3026,7 +3056,19 @@ class ArtStudioWidget(QWidget):
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
         dlg.show()
 
-        self._batch_worker = _BatchWorker(tpl, batch_items, active_slot_id, out_dir, ext, supersample=ss)
+        active_slot = self.gen_canvas._find_slot(active_slot_id)
+        active_sub = self.gen_canvas.get_active_sub_image(active_slot) if active_slot is not None else None
+        active_sub_id = active_sub.id if active_sub is not None else ""
+
+        self._batch_worker = _BatchWorker(
+            tpl,
+            batch_items,
+            active_slot_id,
+            out_dir,
+            ext,
+            supersample=ss,
+            sub_image_id=active_sub_id,
+        )
         self._batch_worker.progress.connect(lambda i, t, name: (dlg.setValue(i), dlg.setLabelText(f"{i}/{t}: {name}")))
         dlg.canceled.connect(self._batch_worker.cancel_event.set)
 
