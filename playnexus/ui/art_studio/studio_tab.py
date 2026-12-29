@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QSplitter,
     QTabWidget,
@@ -94,6 +95,92 @@ def _color_btn_style(hex_color: str) -> str:
         f"border: 1px solid #475569; border-radius: 4px; padding: 3px 8px; }} "
         f"QPushButton:disabled {{ background-color: #1e293b; color: #64748b; border: 1px solid #334155; }}"
     )
+
+
+_GLOW_SLIDER_CSS = (
+    "QSlider { min-height: 22px; background: transparent; }"
+    "QSlider::groove:horizontal { height: 6px; background: #2c364d; border-radius: 3px; }"
+    "QSlider::sub-page:horizontal { background: #0ea5e9; border-radius: 3px; }"
+    "QSlider::add-page:horizontal { background: #2c364d; border-radius: 3px; }"
+    "QSlider::handle:horizontal { background: #1d4ed8; border: 2px solid #38bdf8; "
+    "width: 14px; height: 14px; margin: -6px 0; border-radius: 9px; }"
+    "QSlider::handle:horizontal:hover { background: #0ea5e9; border-color: #e0f2fe; }"
+    "QSlider::handle:horizontal:disabled { background: #334155; border-color: #475569; }"
+    "QSlider::sub-page:horizontal:disabled { background: #475569; }"
+)
+
+
+class _GlowSliderRow(QWidget):
+    """Control desplazable horizontal moderno con barra azul, perilla circular y badge de valor en vivo."""
+
+    value_changed = Signal(float)
+
+    def __init__(
+        self,
+        min_val: float,
+        max_val: float,
+        default_val: float,
+        suffix: str = " px",
+        scale: float = 1.0,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._scale = float(scale)
+        self._suffix = suffix
+        self._min_val = float(min_val)
+        self._max_val = float(max_val)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        self.slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.slider.setRange(int(round(min_val * self._scale)), int(round(max_val * self._scale)))
+        self.slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.slider.setStyleSheet(_GLOW_SLIDER_CSS)
+
+        self.badge = QLabel("", self)
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.badge.setFixedWidth(52)
+        self.badge.setStyleSheet(
+            "background-color: #1e3a8a; color: #f8fafc; font-weight: bold; "
+            "font-size: 11px; border-radius: 4px; padding: 2px 4px;"
+        )
+
+        lay.addWidget(self.slider, 1)
+        lay.addWidget(self.badge)
+
+        self.slider.valueChanged.connect(self._on_slider_changed)
+        self.set_value(default_val)
+
+    def _format(self, raw_val: float) -> str:
+        if self._suffix.strip() == "%":
+            return f"{int(round(raw_val * 100.0))}%"
+        return f"{int(round(raw_val))}{self._suffix}"
+
+    def _on_slider_changed(self, int_val: int) -> None:
+        fv = float(int_val) / self._scale
+        self.badge.setText(self._format(fv))
+        self.value_changed.emit(fv)
+
+    def set_value(self, val: float) -> None:
+        clamped = max(self._min_val, min(self._max_val, float(val)))
+        self.slider.blockSignals(True)
+        self.slider.setValue(int(round(clamped * self._scale)))
+        self.slider.blockSignals(False)
+        self.badge.setText(self._format(clamped))
+
+    def value(self) -> float:
+        return float(self.slider.value()) / self._scale
+
+    def setEnabled(self, enabled: bool) -> None:  # noqa: N802
+        super().setEnabled(enabled)
+        self.slider.setEnabled(enabled)
+        self.badge.setStyleSheet(
+            "background-color: #1e3a8a; color: #f8fafc; font-weight: bold; font-size: 11px; border-radius: 4px; padding: 2px 4px;"
+            if enabled
+            else "background-color: #1e293b; color: #64748b; font-weight: bold; font-size: 11px; border-radius: 4px; padding: 2px 4px;"
+        )
 
 
 class _FlowLayout(QLayout):
@@ -1009,23 +1096,57 @@ class ArtStudioWidget(QWidget):
         self.chk_glow.toggled.connect(self._on_fx_props_changed)
         gl_form.addRow("", self.chk_glow)
 
-        row_gl = QHBoxLayout()
         self.btn_glow_color = QPushButton("#38BDF8")
+        self.btn_glow_color.setStyleSheet(_color_btn_style("#38BDF8"))
         self.btn_glow_color.clicked.connect(lambda: self._pick_slot_color("glow_color", self.btn_glow_color))
-        self.sp_glow_blur = QDoubleSpinBox()
-        self.sp_glow_blur.setRange(1.0, 120.0)
-        self.sp_glow_blur.setSingleStep(1.0)
-        self.sp_glow_blur.setSuffix(" px")
-        self.sp_glow_blur.valueChanged.connect(self._on_fx_props_changed)
-        self.sp_glow_opacity = QDoubleSpinBox()
-        self.sp_glow_opacity.setRange(0.0, 1.0)
-        self.sp_glow_opacity.setSingleStep(0.05)
-        self.sp_glow_opacity.valueChanged.connect(self._on_fx_props_changed)
-        row_gl.addWidget(self.btn_glow_color, 1)
-        row_gl.addWidget(self.sp_glow_blur)
-        row_gl.addWidget(self.sp_glow_opacity)
-        gl_form.addRow(tr("art_studio.fx.glow_cfg", "Color/R/Op:"), row_gl)
+        gl_form.addRow(tr("art_studio.fx.glow_color", "Color:"), self.btn_glow_color)
+
+        self.sl_glow_blur = _GlowSliderRow(1.0, 150.0, 24.0, suffix=" px", scale=1.0)
+        self.sl_glow_blur.value_changed.connect(self._on_fx_props_changed)
+        gl_form.addRow(tr("art_studio.fx.glow_size", "Size:"), self.sl_glow_blur)
+
+        self.sl_glow_choke = _GlowSliderRow(0.0, 1.0, 0.35, suffix="%", scale=100.0)
+        self.sl_glow_choke.value_changed.connect(self._on_fx_props_changed)
+        gl_form.addRow(tr("art_studio.fx.glow_choke", "Intensity:"), self.sl_glow_choke)
+
+        self.sl_glow_opacity = _GlowSliderRow(0.0, 1.0, 0.85, suffix="%", scale=100.0)
+        self.sl_glow_opacity.value_changed.connect(self._on_fx_props_changed)
+        gl_form.addRow(tr("art_studio.fx.glow_opacity", "Opacity:"), self.sl_glow_opacity)
         lay.addWidget(grp_gl)
+
+        # 3b. Resplandor Interno (Inner Glow estilo Photoshop)
+        grp_igl = QGroupBox(tr("art_studio.fx.grp_inner_glow", "💫 Inner Glow"))
+        igl_form = QFormLayout(grp_igl)
+        igl_form.setSpacing(4)
+        self.chk_inner_glow = QCheckBox(tr("art_studio.fx.enable_inner_glow", "Enable Inner Glow"))
+        self.chk_inner_glow.toggled.connect(self._on_fx_props_changed)
+        igl_form.addRow("", self.chk_inner_glow)
+
+        self.btn_inner_glow_color = QPushButton("#000000")
+        self.btn_inner_glow_color.setStyleSheet(_color_btn_style("#000000"))
+        self.btn_inner_glow_color.clicked.connect(
+            lambda: self._pick_slot_color("inner_glow_color", self.btn_inner_glow_color)
+        )
+        igl_form.addRow(tr("art_studio.fx.glow_color", "Color:"), self.btn_inner_glow_color)
+
+        self.sl_inner_glow_blur = _GlowSliderRow(1.0, 150.0, 24.0, suffix=" px", scale=1.0)
+        self.sl_inner_glow_blur.value_changed.connect(self._on_fx_props_changed)
+        igl_form.addRow(tr("art_studio.fx.glow_size", "Size:"), self.sl_inner_glow_blur)
+
+        self.sl_inner_glow_choke = _GlowSliderRow(0.0, 1.0, 0.35, suffix="%", scale=100.0)
+        self.sl_inner_glow_choke.value_changed.connect(self._on_fx_props_changed)
+        igl_form.addRow(tr("art_studio.fx.glow_choke", "Intensity:"), self.sl_inner_glow_choke)
+
+        self.sl_inner_glow_opacity = _GlowSliderRow(0.0, 1.0, 0.85, suffix="%", scale=100.0)
+        self.sl_inner_glow_opacity.value_changed.connect(self._on_fx_props_changed)
+        igl_form.addRow(tr("art_studio.fx.glow_opacity", "Opacity:"), self.sl_inner_glow_opacity)
+
+        self.cb_inner_glow_blend = QComboBox()
+        self.cb_inner_glow_blend.addItems(list(VALID_BLEND_MODES))
+        self.cb_inner_glow_blend.setCurrentText("normal")
+        self.cb_inner_glow_blend.currentTextChanged.connect(self._on_fx_props_changed)
+        igl_form.addRow(tr("art_studio.fx.glow_blend", "Blend mode:"), self.cb_inner_glow_blend)
+        lay.addWidget(grp_igl)
 
         # 4. Ajustes de Color y Desenfoque
         self.grp_color_adj = QGroupBox(tr("art_studio.fx.grp_adjust", "🎚 Color & Blur Adjustments"))
@@ -1260,6 +1381,69 @@ class ArtStudioWidget(QWidget):
         form_fit.addRow(tr("art_studio.lbl_offset_xy", "Offset X / Y:"), row_goff)
         form_fit.addRow(tr("art_studio.lbl_inner_rot", "Inner Rot.:"), row_grot)
         gen_slots_lay.addLayout(form_fit)
+
+        # Resplandor Interno individual por sub-imagen (estilo Photoshop)
+        grp_gen_iglow = QGroupBox(tr("art_studio.fx.grp_inner_glow", "💫 Inner Glow"))
+        gig_form = QFormLayout(grp_gen_iglow)
+        gig_form.setSpacing(4)
+        self.chk_gen_iglow = QCheckBox(tr("art_studio.fx.enable_inner_glow", "Enable Inner Glow"))
+        self.chk_gen_iglow.toggled.connect(self._apply_gen_props)
+        gig_form.addRow("", self.chk_gen_iglow)
+
+        self.btn_gen_iglow_color = QPushButton("#000000")
+        self.btn_gen_iglow_color.setStyleSheet(_color_btn_style("#000000"))
+        self.btn_gen_iglow_color.clicked.connect(
+            lambda: self._pick_gen_subimg_color("inner_glow_color", self.btn_gen_iglow_color)
+        )
+        gig_form.addRow(tr("art_studio.fx.glow_color", "Color:"), self.btn_gen_iglow_color)
+
+        self.sl_gen_iglow_blur = _GlowSliderRow(1.0, 150.0, 24.0, suffix=" px", scale=1.0)
+        self.sl_gen_iglow_blur.value_changed.connect(self._apply_gen_props)
+        gig_form.addRow(tr("art_studio.fx.glow_size", "Size:"), self.sl_gen_iglow_blur)
+
+        self.sl_gen_iglow_choke = _GlowSliderRow(0.0, 1.0, 0.35, suffix="%", scale=100.0)
+        self.sl_gen_iglow_choke.value_changed.connect(self._apply_gen_props)
+        gig_form.addRow(tr("art_studio.fx.glow_choke", "Intensity:"), self.sl_gen_iglow_choke)
+
+        self.sl_gen_iglow_opacity = _GlowSliderRow(0.0, 1.0, 0.85, suffix="%", scale=100.0)
+        self.sl_gen_iglow_opacity.value_changed.connect(self._apply_gen_props)
+        gig_form.addRow(tr("art_studio.fx.glow_opacity", "Opacity:"), self.sl_gen_iglow_opacity)
+
+        self.cb_gen_iglow_blend = QComboBox()
+        self.cb_gen_iglow_blend.addItems(list(VALID_BLEND_MODES))
+        self.cb_gen_iglow_blend.setCurrentText("normal")
+        self.cb_gen_iglow_blend.currentTextChanged.connect(self._apply_gen_props)
+        gig_form.addRow(tr("art_studio.fx.glow_blend", "Blend mode:"), self.cb_gen_iglow_blend)
+        gen_slots_lay.addWidget(grp_gen_iglow)
+
+        # Resplandor Exterior individual por sub-imagen
+        grp_gen_oglow = QGroupBox(tr("art_studio.fx.grp_glow", "🌟 Outer Glow"))
+        gog_form = QFormLayout(grp_gen_oglow)
+        gog_form.setSpacing(4)
+        self.chk_gen_oglow = QCheckBox(tr("art_studio.fx.enable_glow", "Enable Outer Glow"))
+        self.chk_gen_oglow.toggled.connect(self._apply_gen_props)
+        gog_form.addRow("", self.chk_gen_oglow)
+
+        self.btn_gen_oglow_color = QPushButton("#38BDF8")
+        self.btn_gen_oglow_color.setStyleSheet(_color_btn_style("#38BDF8"))
+        self.btn_gen_oglow_color.clicked.connect(
+            lambda: self._pick_gen_subimg_color("glow_color", self.btn_gen_oglow_color)
+        )
+        gog_form.addRow(tr("art_studio.fx.glow_color", "Color:"), self.btn_gen_oglow_color)
+
+        self.sl_gen_oglow_blur = _GlowSliderRow(1.0, 150.0, 24.0, suffix=" px", scale=1.0)
+        self.sl_gen_oglow_blur.value_changed.connect(self._apply_gen_props)
+        gog_form.addRow(tr("art_studio.fx.glow_size", "Size:"), self.sl_gen_oglow_blur)
+
+        self.sl_gen_oglow_choke = _GlowSliderRow(0.0, 1.0, 0.35, suffix="%", scale=100.0)
+        self.sl_gen_oglow_choke.value_changed.connect(self._apply_gen_props)
+        gog_form.addRow(tr("art_studio.fx.glow_choke", "Intensity:"), self.sl_gen_oglow_choke)
+
+        self.sl_gen_oglow_opacity = _GlowSliderRow(0.0, 1.0, 0.85, suffix="%", scale=100.0)
+        self.sl_gen_oglow_opacity.value_changed.connect(self._apply_gen_props)
+        gog_form.addRow(tr("art_studio.fx.glow_opacity", "Opacity:"), self.sl_gen_oglow_opacity)
+        gen_slots_lay.addWidget(grp_gen_oglow)
+
         right_lay.addWidget(grp_gen_slots)
 
         # 2. Exportación y Calidad
@@ -2363,8 +2547,17 @@ class ArtStudioWidget(QWidget):
             self.chk_glow.setChecked(bool(slot.glow_enabled))
             self.btn_glow_color.setText(slot.glow_color.upper())
             self.btn_glow_color.setStyleSheet(_color_btn_style(slot.glow_color))
-            self.sp_glow_blur.setValue(float(slot.glow_blur))
-            self.sp_glow_opacity.setValue(float(slot.glow_opacity))
+            self.sl_glow_blur.set_value(float(slot.glow_blur))
+            self.sl_glow_choke.set_value(float(slot.glow_choke))
+            self.sl_glow_opacity.set_value(float(slot.glow_opacity))
+
+            self.chk_inner_glow.setChecked(bool(slot.inner_glow_enabled))
+            self.btn_inner_glow_color.setText(slot.inner_glow_color.upper())
+            self.btn_inner_glow_color.setStyleSheet(_color_btn_style(slot.inner_glow_color))
+            self.sl_inner_glow_blur.set_value(float(slot.inner_glow_blur))
+            self.sl_inner_glow_choke.set_value(float(slot.inner_glow_choke))
+            self.sl_inner_glow_opacity.set_value(float(slot.inner_glow_opacity))
+            self.cb_inner_glow_blend.setCurrentText(slot.inner_glow_blend_mode or "normal")
 
             self.grp_color_adj.setEnabled(not is_text)
             self.sp_adj_bright.setValue(float(slot.adj_brightness))
@@ -2602,8 +2795,15 @@ class ArtStudioWidget(QWidget):
         slot.stroke_opacity = float(self.sp_stroke_opacity.value())
 
         slot.glow_enabled = self.chk_glow.isChecked()
-        slot.glow_blur = float(self.sp_glow_blur.value())
-        slot.glow_opacity = float(self.sp_glow_opacity.value())
+        slot.glow_blur = float(self.sl_glow_blur.value())
+        slot.glow_choke = float(self.sl_glow_choke.value())
+        slot.glow_opacity = float(self.sl_glow_opacity.value())
+
+        slot.inner_glow_enabled = self.chk_inner_glow.isChecked()
+        slot.inner_glow_blur = float(self.sl_inner_glow_blur.value())
+        slot.inner_glow_choke = float(self.sl_inner_glow_choke.value())
+        slot.inner_glow_opacity = float(self.sl_inner_glow_opacity.value())
+        slot.inner_glow_blend_mode = self.cb_inner_glow_blend.currentText()
 
         slot.adj_brightness = float(self.sp_adj_bright.value())
         slot.adj_contrast = float(self.sp_adj_contrast.value())
@@ -2924,6 +3124,17 @@ class ArtStudioWidget(QWidget):
                 self.btn_gen_fliph,
                 self.btn_gen_flipv,
                 self.btn_gen_center,
+                self.chk_gen_iglow,
+                self.btn_gen_iglow_color,
+                self.sl_gen_iglow_blur,
+                self.sl_gen_iglow_choke,
+                self.sl_gen_iglow_opacity,
+                self.cb_gen_iglow_blend,
+                self.chk_gen_oglow,
+                self.btn_gen_oglow_color,
+                self.sl_gen_oglow_blur,
+                self.sl_gen_oglow_choke,
+                self.sl_gen_oglow_opacity,
             ):
                 w.setEnabled(has_sub)
 
@@ -2939,8 +3150,41 @@ class ArtStudioWidget(QWidget):
             self.sp_gen_irot.setValue(float(active_sub.inner_rotation))
             self.btn_gen_fliph.setChecked(bool(active_sub.flip_h))
             self.btn_gen_flipv.setChecked(bool(active_sub.flip_v))
+
+            self.chk_gen_iglow.setChecked(bool(active_sub.inner_glow_enabled))
+            self.btn_gen_iglow_color.setText(active_sub.inner_glow_color.upper())
+            self.btn_gen_iglow_color.setStyleSheet(_color_btn_style(active_sub.inner_glow_color))
+            self.sl_gen_iglow_blur.set_value(float(active_sub.inner_glow_blur))
+            self.sl_gen_iglow_choke.set_value(float(active_sub.inner_glow_choke))
+            self.sl_gen_iglow_opacity.set_value(float(active_sub.inner_glow_opacity))
+            self.cb_gen_iglow_blend.setCurrentText(active_sub.inner_glow_blend_mode or "normal")
+
+            self.chk_gen_oglow.setChecked(bool(active_sub.glow_enabled))
+            self.btn_gen_oglow_color.setText(active_sub.glow_color.upper())
+            self.btn_gen_oglow_color.setStyleSheet(_color_btn_style(active_sub.glow_color))
+            self.sl_gen_oglow_blur.set_value(float(active_sub.glow_blur))
+            self.sl_gen_oglow_choke.set_value(float(active_sub.glow_choke))
+            self.sl_gen_oglow_opacity.set_value(float(active_sub.glow_opacity))
         finally:
             self._syncing_ui = False
+
+    def _pick_gen_subimg_color(self, attr_name: str, btn: QPushButton) -> None:
+        slot = self.gen_canvas._find_slot(self.gen_canvas.selected_slot_id)
+        if slot is None:
+            return
+        active_sub = self.gen_canvas.get_active_sub_image(slot)
+        if active_sub is None:
+            return
+        fallback = "#000000" if attr_name == "inner_glow_color" else "#38BDF8"
+        cur_hex = str(getattr(active_sub, attr_name, fallback) or fallback)
+        chosen = QColorDialog.getColor(QColor(cur_hex), self, tr("art_studio.dlg.pick_color", "Select Color"))
+        if chosen.isValid():
+            hex_up = chosen.name().upper()
+            setattr(active_sub, attr_name, hex_up)
+            btn.setText(hex_up)
+            btn.setStyleSheet(_color_btn_style(hex_up))
+            self.gen_canvas.invalidate_render_cache(slot.id)
+            self.gen_canvas.update()
 
     def _apply_gen_props(self) -> None:
         if self._syncing_ui:
@@ -2960,6 +3204,18 @@ class ArtStudioWidget(QWidget):
         active_sub.inner_rotation = float(self.sp_gen_irot.value())
         active_sub.flip_h = bool(self.btn_gen_fliph.isChecked())
         active_sub.flip_v = bool(self.btn_gen_flipv.isChecked())
+
+        active_sub.inner_glow_enabled = self.chk_gen_iglow.isChecked()
+        active_sub.inner_glow_blur = float(self.sl_gen_iglow_blur.value())
+        active_sub.inner_glow_choke = float(self.sl_gen_iglow_choke.value())
+        active_sub.inner_glow_opacity = float(self.sl_gen_iglow_opacity.value())
+        active_sub.inner_glow_blend_mode = self.cb_gen_iglow_blend.currentText()
+
+        active_sub.glow_enabled = self.chk_gen_oglow.isChecked()
+        active_sub.glow_blur = float(self.sl_gen_oglow_blur.value())
+        active_sub.glow_choke = float(self.sl_gen_oglow_choke.value())
+        active_sub.glow_opacity = float(self.sl_gen_oglow_opacity.value())
+
         self.gen_canvas.invalidate_render_cache(slot.id)
         self.gen_canvas.update()
 

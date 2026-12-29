@@ -1,35 +1,35 @@
 {
-  "name": "Bezel Sega Genesis",
-  "canvas_width": 1920,
-  "canvas_height": 1080,
+  "name": "Sega Genesis 3D Box",
+  "canvas_width": 325,
+  "canvas_height": 600,
   "background_color": "",
   "auto_trim": false,
-  "template_image_path": "art_studio_templates\\Sega Genesis\\Bezel Sega Genesis\\template.png",
+  "template_image_path": "art_studio_templates\\Sega Genesis\\Sega Genesis Box\\template.png",
   "template_z_index": 30,
   "template_opacity": 1.0,
   "template_blend_mode": "normal",
   "template_visible": true,
   "slots": [
     {
-      "id": "056721a1",
-      "name": "izquierdo",
+      "id": "ec4392e6",
+      "name": "Portada",
       "shape": "vector",
       "points": [
         [
-          0.0,
-          0.0
+          59.6,
+          10.2
         ],
         [
-          221.7,
-          -0.6
+          315.6,
+          71.8
         ],
         [
-          221.7,
-          874.5
+          316.3,
+          516.7
         ],
         [
-          0.0,
-          874.5
+          59.7,
+          580.2
         ]
       ],
       "outer_radius": 250.0,
@@ -88,28 +88,35 @@
       "glow_enabled": false,
       "glow_color": "#38BDF8",
       "glow_opacity": 0.75,
-      "glow_blur": 18.0
+      "glow_blur": 18.0,
+      "glow_choke": 0.35,
+      "inner_glow_enabled": false,
+      "inner_glow_color": "#000000",
+      "inner_glow_opacity": 0.85,
+      "inner_glow_blur": 24.0,
+      "inner_glow_choke": 0.35,
+      "inner_glow_blend_mode": "normal"
     },
     {
-      "id": "53ef9fc3",
-      "name": "Derecho",
+      "id": "b1b9dc5d",
+      "name": "Dorso",
       "shape": "vector",
       "points": [
         [
-          1693.5,
-          0.0
+          10.2,
+          41.7
         ],
         [
-          1920.0,
-          -0.6
+          57.1,
+          6.7
         ],
         [
-          1920.0,
-          845.4
+          58.5,
+          580.4
         ],
         [
-          1693.5,
-          845.4
+          10.0,
+          551.3
         ]
       ],
       "outer_radius": 250.0,
@@ -168,87 +175,14 @@
       "glow_enabled": false,
       "glow_color": "#38BDF8",
       "glow_opacity": 0.75,
-      "glow_blur": 18.0
-    },
-    {
-      "id": "7928fc8c",
-      "name": "Logo",
-      "shape": "vector",
-      "points": [
-        [
-          0.7,
-          886.1
-        ],
-        [
-          237.3,
-          886.1
-        ],
-        [
-          237.3,
-          1079.7
-        ],
-        [
-          0.7,
-          1079.7
-        ]
-      ],
-      "outer_radius": 250.0,
-      "inner_radius": 45.0,
-      "corner_radius": 0.0,
-      "corner_radii": [
-        0.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "uniform_corners": true,
-      "fit_mode": "cover",
-      "inner_zoom": 1.0,
-      "inner_offset_x": 0.0,
-      "inner_offset_y": 0.0,
-      "inner_rotation": 0.0,
-      "flip_h": false,
-      "flip_v": false,
-      "z_index": 40,
-      "visible": true,
-      "opacity": 1.0,
-      "blend_mode": "normal",
-      "use_template_alpha_mask": false,
-      "locked": false,
-      "sample_image_path": "",
-      "sticker_image_path": "",
-      "media_binding": "",
-      "sub_images": [],
-      "text_content": "{title}",
-      "font_family": "Segoe UI",
-      "font_file": "",
-      "font_size": 64,
-      "font_bold": true,
-      "font_italic": false,
-      "text_align": "center",
-      "text_color": "#FFFFFF",
-      "text_gradient_enabled": false,
-      "text_color2": "#38BDF8",
-      "text_outline_width": 4.0,
-      "text_outline_color": "#0F172A",
-      "adj_brightness": 0.0,
-      "adj_contrast": 0.0,
-      "adj_saturation": 0.0,
-      "adj_blur": 0.0,
-      "shadow_enabled": false,
-      "shadow_color": "#000000",
-      "shadow_opacity": 0.7,
-      "shadow_offset_x": 8.0,
-      "shadow_offset_y": 10.0,
-      "shadow_blur": 16.0,
-      "stroke_enabled": false,
-      "stroke_color": "#FFFFFF",
-      "stroke_width": 4.0,
-      "stroke_opacity": 1.0,
-      "glow_enabled": false,
-      "glow_color": "#38BDF8",
-      "glow_opacity": 0.75,
-      "glow_blur": 18.0
+      "glow_blur": 18.0,
+      "glow_choke": 0.35,
+      "inner_glow_enabled": false,
+      "inner_glow_color": "#000000",
+      "inner_glow_opacity": 0.85,
+      "inner_glow_blur": 24.0,
+      "inner_glow_choke": 0.35,
+      "inner_glow_blend_mode": "normal"
     }
   ]
 }

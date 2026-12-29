@@ -225,7 +225,7 @@ def build_requirement_specs(
             MediaRequirementSpec(
                 key="bezel_hud",
                 label=tr("svc.rom_mgr.col_bezel_hud", "Bezel-Hud"),
-                extensions=(".png",),
+                extensions=(".png", ".webp"),
                 required=False,
                 media_kind="image",
                 folder_path=hud_folder,

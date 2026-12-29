@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QFrame, QSlider, QCheckBox, QFileDialog, QMessageBox,
     QAbstractItemView, QProgressBar, QSizePolicy, QListWidget,
     QListWidgetItem, QApplication, QMenu, QLayout, QLayoutItem, QDialog,
-    QToolButton, QRadioButton, QStyle, QStyleOptionSlider, QGroupBox, QFormLayout
+    QToolButton, QRadioButton, QStyle, QStyleOptionSlider, QGroupBox, QFormLayout, QScrollArea
 )
 
 from playnexus.db import Database
@@ -161,7 +161,7 @@ class MediaCanvasWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(260, 220)
+        self.setMinimumSize(220, 140)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setAcceptDrops(True)
 
@@ -1459,6 +1459,9 @@ class RomManagerWidget(QWidget):
             "QFrame#rmTopCard QLabel { background: transparent; }"
         )
         top_card.setObjectName("rmTopCard")
+        top_sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        top_sp.setHeightForWidth(True)
+        top_card.setSizePolicy(top_sp)
         top_vbox = QVBoxLayout(top_card)
         top_vbox.setContentsMargins(14, 10, 14, 10)
         top_vbox.setSpacing(10)
@@ -1471,6 +1474,7 @@ class RomManagerWidget(QWidget):
         lbl_l.setStyleSheet("background: transparent;")
         self.list_combo = QComboBox()
         self.list_combo.setMinimumWidth(150)
+        self.list_combo.setMinimumHeight(32)
         self.list_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.list_combo.setMinimumContentsLength(12)
         self.list_combo.currentIndexChanged.connect(self._on_list_combo_changed)
@@ -1479,6 +1483,7 @@ class RomManagerWidget(QWidget):
         lbl_lay.setStyleSheet("background: transparent;")
         self.layout_combo = QComboBox()
         self.layout_combo.setMinimumWidth(160)
+        self.layout_combo.setMinimumHeight(32)
         self.layout_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.layout_combo.setMinimumContentsLength(12)
         self.layout_combo.currentTextChanged.connect(self._on_layout_combo_changed)
@@ -1502,6 +1507,9 @@ class RomManagerWidget(QWidget):
         # Fila 2: Botones de acción con distribución adaptable (flujo automático sin aplastarse)
         actions_bar = QWidget()
         actions_bar.setStyleSheet("background: transparent;")
+        ab_sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        ab_sp.setHeightForWidth(True)
+        actions_bar.setSizePolicy(ab_sp)
         actions_flow = _FlowLayout(actions_bar, margin=0, h_spacing=8, v_spacing=6)
 
         self.btn_scan = QPushButton(tr("rom_mgr.btn_scan_media", "🔍  Scan Media"))
@@ -1644,14 +1652,27 @@ class RomManagerWidget(QWidget):
         table_vbox.addWidget(self.visible_count_lbl)
         splitter.addWidget(table_container)
 
-        # Derecha: Inspector de Slots de la ROM + Previsualizador Dual
+        # Derecha: Inspector de Slots de la ROM + Previsualizador Dual (en ScrollArea para no aplastar el menú superior)
         right_panel = QFrame()
         right_panel.setStyleSheet(
             "QFrame#inspector_panel { background-color: #171a24; border: 1px solid #282f42; border-radius: 8px; }"
         )
         right_panel.setObjectName("inspector_panel")
-        right_vbox = QVBoxLayout(right_panel)
-        right_vbox.setContentsMargins(10, 10, 10, 10)
+        right_outer_vbox = QVBoxLayout(right_panel)
+        right_outer_vbox.setContentsMargins(2, 2, 2, 2)
+        right_outer_vbox.setSpacing(0)
+
+        right_scroll = QScrollArea(right_panel)
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        right_outer_vbox.addWidget(right_scroll, 1)
+
+        right_content = QWidget()
+        right_content.setStyleSheet("background: transparent;")
+        right_vbox = QVBoxLayout(right_content)
+        right_vbox.setContentsMargins(8, 8, 8, 8)
         right_vbox.setSpacing(8)
 
         # Cabecera de la ROM seleccionada
@@ -1708,7 +1729,8 @@ class RomManagerWidget(QWidget):
         self.previewer.delete_file_requested.connect(self._handle_delete_file)
         right_vbox.addWidget(self.previewer, 1)
 
-        right_panel.setMinimumWidth(360)
+        right_scroll.setWidget(right_content)
+        right_panel.setMinimumSize(360, 200)
         splitter.addWidget(right_panel)
         splitter.setSizes([760, 480])
 

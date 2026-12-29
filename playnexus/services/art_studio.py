@@ -131,6 +131,20 @@ class SlotSubImage:
     flip_h: bool = False
     flip_v: bool = False
 
+    # Efectos individuales de resplandor (interno y externo) por imagen
+    inner_glow_enabled: bool = False
+    inner_glow_color: str = "#000000"
+    inner_glow_opacity: float = 0.85
+    inner_glow_blur: float = 24.0
+    inner_glow_choke: float = 0.35
+    inner_glow_blend_mode: str = "normal"
+
+    glow_enabled: bool = False
+    glow_color: str = "#38BDF8"
+    glow_opacity: float = 0.85
+    glow_blur: float = 24.0
+    glow_choke: float = 0.35
+
     def clone(self) -> "SlotSubImage":
         return SlotSubImage.from_dict(self.to_dict())
 
@@ -220,8 +234,16 @@ class ArtSlot:
 
     glow_enabled: bool = False
     glow_color: str = "#38BDF8"
-    glow_opacity: float = 0.75
-    glow_blur: float = 18.0
+    glow_opacity: float = 0.85
+    glow_blur: float = 24.0
+    glow_choke: float = 0.35
+
+    inner_glow_enabled: bool = False
+    inner_glow_color: str = "#000000"
+    inner_glow_opacity: float = 0.85
+    inner_glow_blur: float = 24.0
+    inner_glow_choke: float = 0.35
+    inner_glow_blend_mode: str = "normal"
 
     @property
     def is_media_zone(self) -> bool:
@@ -233,6 +255,7 @@ class ArtSlot:
             self.shadow_enabled
             or self.stroke_enabled
             or self.glow_enabled
+            or self.inner_glow_enabled
             or abs(self.adj_brightness) > 0.1
             or abs(self.adj_contrast) > 0.1
             or abs(self.adj_saturation) > 0.1
@@ -485,7 +508,7 @@ def compute_perspective_coeffs(
 # Procesamiento de Imagen C++/Qt Thread-Safe (Blur, Ajustes, Trim, Varita)
 # ----------------------------------------------------------------------
 def blur_qimage(src: QImage, radius: float) -> QImage:
-    """Desenfoque suave multi-escala 100% thread-safe sobre QImage (sin QPixmap/GUI)."""
+    """Desenfoque gaussiano multi-escala real (3 pasadas separables) 100% thread-safe sobre QImage."""
     r = float(radius)
     if src.isNull() or r <= 0.35:
         return src
@@ -494,32 +517,67 @@ def blur_qimage(src: QImage, radius: float) -> QImage:
         return src
 
     base = src.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
-    # Acolchar o escalar progresivamente con filtrado de área SIMD de Qt
-    factor = max(1.25, min(16.0, 1.0 + r * 0.48))
-    dw = max(1, int(round(w / factor)))
-    dh = max(1, int(round(h / factor)))
+    # Reducir proporcionalmente al radio (sin tope artificial bajo) para que r px sea el radio real visible
+    ds = max(1.0, min(64.0, r / 3.0))
+    dw = max(4, int(round(w / ds)))
+    dh = max(4, int(round(h / ds)))
+    eff_ds_x = float(w) / float(dw)
+    eff_ds_y = float(h) / float(dh)
+    step_x = max(1.0, min(3.0, (r / max(1.0, eff_ds_x)) * 0.48))
+    step_y = max(1.0, min(3.0, (r / max(1.0, eff_ds_y)) * 0.48))
 
     work = base.scaled(dw, dh, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    # Segunda pasada de suavizado con mezcla de 5 tomas en baja resolución para eliminar cualquier artefacto cuadrado
-    if dw >= 3 and dh >= 3:
-        pass2 = QImage(dw, dh, QImage.Format.Format_ARGB32_Premultiplied)
-        pass2.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pass2)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        offsets = ((0.0, 0.0, 0.36), (-0.65, 0.0, 0.16), (0.65, 0.0, 0.16), (0.0, -0.65, 0.16), (0.0, 0.65, 0.16))
-        for ox, oy, weight in offsets:
-            p.setOpacity(weight)
-            p.drawImage(QPointF(ox, oy), work)
-        p.end()
-        work = pass2
 
-    if r >= 6.0 and dw >= 4 and dh >= 4:
-        dw2 = max(1, int(round(dw * 0.65)))
-        dh2 = max(1, int(round(dh * 0.65)))
-        work = work.scaled(dw2, dh2, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        work = work.scaled(dw, dh, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    # 3 pasadas binomiales separables (H + V) => aproximación Gaussiana suave y fiel al radio
+    for _ in range(3):
+        tmp = QImage(dw, dh, QImage.Format.Format_ARGB32_Premultiplied)
+        tmp.fill(Qt.GlobalColor.transparent)
+        ph = QPainter(tmp)
+        ph.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        for ox, weight in ((-step_x, 0.25), (0.0, 0.50), (step_x, 0.25)):
+            ph.setOpacity(weight)
+            ph.drawImage(QPointF(ox, 0.0), work)
+        ph.end()
+
+        nxt = QImage(dw, dh, QImage.Format.Format_ARGB32_Premultiplied)
+        nxt.fill(Qt.GlobalColor.transparent)
+        pv = QPainter(nxt)
+        pv.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        for oy, weight in ((-step_y, 0.25), (0.0, 0.50), (step_y, 0.25)):
+            pv.setOpacity(weight)
+            pv.drawImage(QPointF(0.0, oy), tmp)
+        pv.end()
+        work = nxt
 
     return work.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
+
+def _shape_glow_alpha(blurred: QImage, color: QColor, choke: float = 0.0, edge_gain: float = 2.0) -> QImage:
+    """Remapea el alfa difuminado con curva de choke/intensidad estilo Photoshop y tiñe con color puro."""
+    if blurred.isNull():
+        return blurred
+    w, h = blurred.width(), blurred.height()
+    ch = max(0.0, min(0.95, float(choke)))
+    gain = float(edge_gain) * (1.0 + ch * 4.5)
+    lut = bytes(max(0, min(255, int(round(i * gain)))) for i in range(256))
+
+    alpha_img = blurred.convertToFormat(QImage.Format.Format_Alpha8)
+    bpl = alpha_img.bytesPerLine()
+    mapped = bytes(alpha_img.constBits())[: bpl * h].translate(lut)
+    alpha_shaped = QImage(mapped, w, h, bpl, QImage.Format.Format_Alpha8).copy()
+
+    col = QColor(color)
+    if not col.isValid():
+        col = QColor("#38BDF8")
+    col.setAlpha(255)
+
+    out = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    out.fill(col)
+    p = QPainter(out)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, alpha_shaped)
+    p.end()
+    return out
 
 
 def tint_alpha_silhouette(layer: QImage, color: QColor) -> QImage:
@@ -783,18 +841,24 @@ def _draw_fitted_qimage(
     target: QRectF,
     slot: ArtSlot | SlotSubImage,
     scale_offsets: float = 1.0,
+    pad_px: float = 0.0,
 ) -> None:
     if target.width() <= 0 or target.height() <= 0 or src_img.isNull():
         return
     zoom = max(0.05, float(slot.inner_zoom))
+    pad = max(0.0, float(pad_px))
+    logical_w = max(1.0, float(src_img.width()) - pad * 2.0)
+    logical_h = max(1.0, float(src_img.height()) - pad * 2.0)
     if slot.fit_mode == "stretch":
         w, h = target.width() * zoom, target.height() * zoom
     else:
-        sw, sh = max(1, src_img.width()), max(1, src_img.height())
-        scale_w = target.width() / sw
-        scale_h = target.height() / sh
+        scale_w = target.width() / logical_w
+        scale_h = target.height() / logical_h
         base = max(scale_w, scale_h) if slot.fit_mode == "cover" else min(scale_w, scale_h)
-        w, h = sw * base * zoom, sh * base * zoom
+        w, h = logical_w * base * zoom, logical_h * base * zoom
+
+    draw_w = w * (float(src_img.width()) / logical_w)
+    draw_h = h * (float(src_img.height()) / logical_h)
 
     cx = target.center().x() + float(slot.inner_offset_x) * scale_offsets
     cy = target.center().y() + float(slot.inner_offset_y) * scale_offsets
@@ -807,7 +871,7 @@ def _draw_fitted_qimage(
     sy = -1.0 if slot.flip_v else 1.0
     if sx != 1.0 or sy != 1.0:
         painter.scale(sx, sy)
-    draw_rect = QRectF(-w / 2.0, -h / 2.0, w, h)
+    draw_rect = QRectF(-draw_w / 2.0, -draw_h / 2.0, draw_w, draw_h)
     painter.drawImage(draw_rect, src_img, QRectF(src_img.rect()))
     painter.restore()
 
@@ -1030,9 +1094,106 @@ def render_text_qimage(
     return img
 
 
+def apply_inner_glow(
+    layer: QImage,
+    color_hex: str = "#000000",
+    blur_radius: float = 24.0,
+    opacity: float = 0.85,
+    blend_mode: str = "normal",
+    choke: float = 0.35,
+) -> QImage:
+    """Aplica resplandor o sombreado interno estilo Photoshop recortado estrictamente al alfa de `layer`."""
+    op = max(0.0, min(1.0, float(opacity)))
+    br = float(blur_radius)
+    if layer.isNull() or op <= 0.01 or br <= 0.2:
+        return layer
+
+    base = layer.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    w, h = base.width(), base.height()
+    if w <= 1 or h <= 1:
+        return layer
+
+    col = QColor(color_hex or "#000000")
+    if not col.isValid():
+        col = QColor("#000000")
+    col.setAlpha(255)
+
+    # Acolchar bordes exteriores con color sólido para que los lados rectos también resplandezcan hacia adentro
+    pad = max(6, int(math.ceil(br * 1.4)))
+    inv = QImage(w + pad * 2, h + pad * 2, QImage.Format.Format_ARGB32_Premultiplied)
+    inv.fill(col)
+
+    ip = QPainter(inv)
+    ip.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+    ip.drawImage(pad, pad, base)
+    ip.end()
+
+    inv_blur = blur_qimage(inv, max(0.8, br))
+    cropped = inv_blur.copy(pad, pad, w, h)
+    # edge_gain=2.0 compensa el 50% del escalón en el borde => color 100% vívido en el contorno como Photoshop
+    inner_ring = _shape_glow_alpha(cropped, col, choke=choke, edge_gain=2.0)
+
+    out = base.copy()
+    op_p = QPainter(out)
+    op_p.setCompositionMode(composition_mode_for_blend(blend_mode))
+    op_p.setOpacity(op)
+    op_p.drawImage(0, 0, inner_ring)
+    # Restaurar alfa exacto original de la capa para que no exista halo exterior
+    op_p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+    op_p.setOpacity(1.0)
+    op_p.drawImage(0, 0, base)
+    op_p.end()
+    return out
+
+
+def apply_sub_image_glow(src_img: QImage, sub: SlotSubImage, radius_scale: float = 1.0) -> tuple[QImage, float]:
+    """Aplica resplandor interno y/o externo individual sobre una sub-imagen a escala real del lienzo."""
+    if src_img.isNull():
+        return src_img, 0.0
+    rs = max(0.1, float(radius_scale))
+    work = src_img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    if sub.inner_glow_enabled and sub.inner_glow_opacity > 0.01 and sub.inner_glow_blur > 0.2:
+        work = apply_inner_glow(
+            work,
+            color_hex=sub.inner_glow_color,
+            blur_radius=float(sub.inner_glow_blur) * rs,
+            opacity=sub.inner_glow_opacity,
+            blend_mode=sub.inner_glow_blend_mode,
+            choke=sub.inner_glow_choke,
+        )
+    if sub.glow_enabled and sub.glow_opacity > 0.01 and sub.glow_blur > 0.2:
+        rad = max(1.0, float(sub.glow_blur) * rs)
+        pad = float(max(6, int(math.ceil(rad * 1.6))))
+        pw = int(round(work.width() + pad * 2.0))
+        ph = int(round(work.height() + pad * 2.0))
+        padded = QImage(pw, ph, QImage.Format.Format_ARGB32_Premultiplied)
+        padded.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(padded)
+        pp.drawImage(QPointF(pad, pad), work)
+        pp.end()
+
+        gl_col = QColor(sub.glow_color or "#38BDF8")
+        gl_raw = blur_qimage(tint_alpha_silhouette(padded, gl_col), rad)
+        gl_sil = _shape_glow_alpha(gl_raw, gl_col, choke=sub.glow_choke, edge_gain=2.1)
+
+        out = QImage(pw, ph, QImage.Format.Format_ARGB32_Premultiplied)
+        out.fill(Qt.GlobalColor.transparent)
+        op_p = QPainter(out)
+        op_p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        op_p.setOpacity(max(0.0, min(1.0, float(sub.glow_opacity))))
+        op_p.drawImage(0, 0, gl_sil)
+        op_p.setOpacity(1.0)
+        op_p.drawImage(QPointF(pad, pad), work)
+        op_p.end()
+        return out, pad
+    return work, 0.0
+
+
 def apply_slot_layer_styles(layer: QImage, slot: ArtSlot) -> QImage:
-    """Compone Resplandor Exterior, Sombra Paralela y Trazo Exterior detrás de una capa RGBA."""
-    if layer.isNull() or not (slot.shadow_enabled or slot.stroke_enabled or slot.glow_enabled):
+    """Compone Sombra Paralela, Resplandor Exterior, Trazo Exterior y Resplandor Interno en una capa RGBA."""
+    if layer.isNull() or not (
+        slot.shadow_enabled or slot.stroke_enabled or slot.glow_enabled or slot.inner_glow_enabled
+    ):
         return layer
 
     w, h = layer.width(), layer.height()
@@ -1054,8 +1215,9 @@ def apply_slot_layer_styles(layer: QImage, slot: ArtSlot) -> QImage:
 
     # 2. Resplandor Exterior (Outer Glow)
     if slot.glow_enabled and slot.glow_opacity > 0.01:
-        gl_sil = tint_alpha_silhouette(layer, QColor(slot.glow_color or "#38BDF8"))
-        gl_sil = blur_qimage(gl_sil, max(1.0, float(slot.glow_blur)))
+        gl_col = QColor(slot.glow_color or "#38BDF8")
+        gl_raw = blur_qimage(tint_alpha_silhouette(layer, gl_col), max(1.0, float(slot.glow_blur)))
+        gl_sil = _shape_glow_alpha(gl_raw, gl_col, choke=slot.glow_choke, edge_gain=2.1)
         p.save()
         p.setOpacity(max(0.0, min(1.0, float(slot.glow_opacity))))
         p.drawImage(0, 0, gl_sil)
@@ -1083,10 +1245,31 @@ def apply_slot_layer_styles(layer: QImage, slot: ArtSlot) -> QImage:
         p.drawImage(0, 0, stroke_buf)
         p.restore()
 
-    # 4. Contenido principal encima
-    p.drawImage(0, 0, layer)
+    # 4. Contenido principal encima (con Resplandor Interno estilo Photoshop si está activo)
+    main_layer = layer
+    if slot.inner_glow_enabled and slot.inner_glow_opacity > 0.01:
+        main_layer = apply_inner_glow(
+            layer,
+            color_hex=slot.inner_glow_color,
+            blur_radius=slot.inner_glow_blur,
+            opacity=slot.inner_glow_opacity,
+            blend_mode=slot.inner_glow_blend_mode,
+            choke=slot.inner_glow_choke,
+        )
+    p.drawImage(0, 0, main_layer)
     p.end()
     return out
+
+
+def _compute_fitted_size(img_w: int, img_h: int, target: QRectF, slot: ArtSlot | SlotSubImage) -> tuple[float, float]:
+    zoom = max(0.05, float(slot.inner_zoom))
+    if slot.fit_mode == "stretch":
+        return target.width() * zoom, target.height() * zoom
+    sw, sh = max(1.0, float(img_w)), max(1.0, float(img_h))
+    scale_w = target.width() / sw
+    scale_h = target.height() / sh
+    base = max(scale_w, scale_h) if slot.fit_mode == "cover" else min(scale_w, scale_h)
+    return sw * base * zoom, sh * base * zoom
 
 
 def _draw_stacked_entries(
@@ -1102,10 +1285,27 @@ def _draw_stacked_entries(
         if isinstance(framing, SlotSubImage):
             if not framing.visible or framing.opacity <= 0.005:
                 continue
+            has_glow = (
+                (framing.inner_glow_enabled and framing.inner_glow_opacity > 0.01 and framing.inner_glow_blur > 0.2)
+                or (framing.glow_enabled and framing.glow_opacity > 0.01 and framing.glow_blur > 0.2)
+            )
+            if has_glow:
+                # Reescalar a la resolución destino del vector ANTES de aplicar el resplandor
+                # para que el radio en px coincida exactamente con los píxeles visibles del lienzo.
+                fw, fh = _compute_fitted_size(img.width(), img.height(), target, framing)
+                work = img.scaled(
+                    max(4, int(round(fw))),
+                    max(4, int(round(fh))),
+                    Qt.AspectRatioMode.IgnoreAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                glow_img, pad_px = apply_sub_image_glow(work, framing, radius_scale=scale_offsets)
+            else:
+                glow_img, pad_px = img, 0.0
             painter.save()
             painter.setOpacity(max(0.0, min(1.0, float(framing.opacity))))
             painter.setCompositionMode(composition_mode_for_blend(framing.blend_mode))
-            _draw_fitted_qimage(painter, img, target, framing, scale_offsets=scale_offsets)
+            _draw_fitted_qimage(painter, glow_img, target, framing, scale_offsets=scale_offsets, pad_px=pad_px)
             painter.restore()
         else:
             _draw_fitted_qimage(painter, img, target, framing, scale_offsets=scale_offsets)

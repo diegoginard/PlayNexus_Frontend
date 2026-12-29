@@ -364,10 +364,10 @@ def resolve_game_bezel(db, game: dict | None, list_row: dict | None = None) -> s
     3. Obtiene la carpeta de Bezel HUD seleccionada en la lista ('bezel_hud_path').
        Si no está configurada o no existe, retorna None.
     4. Dentro de esa carpeta exclusivamente:
-       a) Busca el bezel de la ROM: <stem>.png o <rom_name>.png.
+       a) Busca el bezel de la ROM: <stem>.png/.webp o <rom_name>.png/.webp.
        b) Si no lo encuentra:
-          - Si el juego tiene pantalla vertical, busca 'default_v.png'.
-          - Si no existe 'default_v.png' (o si es horizontal), busca estrictamente 'default.png'.
+          - Si el juego tiene pantalla vertical, busca 'default_v.png' o 'default_v.webp'.
+          - Si no existe (o si es horizontal), busca estrictamente 'default.png' o 'default.webp'.
        c) Si ninguno existe, retorna None.
     """
     if not game:
@@ -420,24 +420,28 @@ def resolve_game_bezel(db, game: dict | None, list_row: dict | None = None) -> s
     stem = Path(rom_path).stem if rom_path else ""
     rom_name = game.get("rom_name") or ""
 
+    bezel_exts = (".png", ".webp")
     for hud_folder in candidate_folders:
         hud_path_obj = Path(hud_folder)
-        # 4. Búsqueda del bezel específico de la ROM (<stem>.png o <rom_name>.png)
+        # 4. Búsqueda del bezel específico de la ROM (<stem> o <rom_name> en .png o .webp)
         for name in (stem, rom_name):
             if name:
-                cand = hud_path_obj / f"{name}.png"
-                if cand.is_file():
-                    return str(cand).replace("\\", "/")
+                for ext in bezel_exts:
+                    cand = hud_path_obj / f"{name}{ext}"
+                    if cand.is_file():
+                        return str(cand).replace("\\", "/")
 
         # 5. Bezel por defecto:
         if is_game_vertical(game):
-            default_v = hud_path_obj / "default_v.png"
-            if default_v.is_file():
-                return str(default_v).replace("\\", "/")
+            for ext in bezel_exts:
+                default_v = hud_path_obj / f"default_v{ext}"
+                if default_v.is_file():
+                    return str(default_v).replace("\\", "/")
 
-        default_cand = hud_path_obj / "default.png"
-        if default_cand.is_file():
-            return str(default_cand).replace("\\", "/")
+        for ext in bezel_exts:
+            default_cand = hud_path_obj / f"default{ext}"
+            if default_cand.is_file():
+                return str(default_cand).replace("\\", "/")
 
     return None
 
